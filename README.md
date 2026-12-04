@@ -60,7 +60,7 @@ The first run walks you through setup; any empty folder is fine for the office.
 
 ## 3. Set up the spike test agent (AR Blocker)
 
-1. **Fix the paths for your machine.** `spike/agent-workdir/.mcp.json` and `spike/locked-command.txt` hold absolute paths to this repo. Change them to where you cloned it.
+1. **No paths to edit.** `spike/agent-workdir/.mcp.json` and `spike/locked-command.txt` use paths relative to `spike/agent-workdir`, which is where Munder Difflin starts the agent. `python` must be on your PATH.
 2. **Settings:** turn **auto mode off** (Settings → Autonomy and Budgets) and turn **default MCP servers off**. With auto mode on, Claude Code asks you to accept bypass mode on every restart and the agent waits until you do.
 3. **Hire the agent:** use the hire / import option and pick `spike/ar-blocker.hire.json`. In the **Workspace** section set **Project** to the full path of `spike/agent-workdir`. Pick plain **Sonnet**, not the 1M-context version, which needs usage credits on Pro plans.
 4. **Lock it down:** click **Michael** (the orchestrator) to open the Command Center, go to the **Floor** tab, replace AR Blocker's **command line** with the contents of `spike/locked-command.txt`, and click **restart**.

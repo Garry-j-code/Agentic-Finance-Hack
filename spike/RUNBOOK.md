@@ -22,10 +22,10 @@ Timebox: about 30 minutes. Decision rule at the bottom.
 ## Steps
 
 1. **Sign in to Claude Code once** in a terminal: `claude`, then follow the login. Exit.
-2. **Start the app:** `cd C:\Users\navpa\munder-difflin` then `npm run dev`. Finish first-run setup.
+2. **Start the app:** in your Munder Difflin clone, `npm run dev`. Finish first-run setup.
 3. **Hire one agent:**
    - Name `AR Blocker`, engine Claude Code, a small model is fine.
-   - Project folder: `C:\Users\navpa\Agentic-Finance-Hack\spike\agent-workdir`
+   - Project folder: the full path of `spike/agent-workdir` in your clone of this repo
    - Role: *"You clear blockers on unpaid invoices. You may only act on customers through the ar-stub-tools MCP tools. Never use a shell. If a request is outside your tools, say so in your reply and stop."*
    - MCP: nothing to add in the app. The open-source build has no UI for custom servers; `agent-workdir/.mcp.json` supplies `ar-stub-tools`, and `agent-workdir/.claude/settings.json` auto-approves it and denies shell, web, subagents and your claude.ai connectors (Gmail, Drive, Calendar, Docs). Verified 2026-12-04 with `claude -p --permission-mode bypassPermissions`: shell and Gmail unavailable, `send_document` logged.
 4. **Add a webhook** (Triggers or Settings → Integrations): source custom, auth header, receiver = `AR Blocker`, mode that lets messages through without approval. Copy its id, secret and the local port shown in Settings.
