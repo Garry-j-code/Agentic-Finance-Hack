@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "ar-stub-tools": {
+      "command": "python",
+      "args": ["C:/Users/navpa/Agentic-Finance-Hack/spike/stub_tools_server.py"]
+    }
+  }
+}
