@@ -68,6 +68,11 @@ class CheckSenderTests(unittest.TestCase):
         self.assertIn("check_sender", mcp_server.ROLES["triage"])
         self.assertNotIn("check_sender", mcp_server.ROLES["resolver"])
 
+    def test_triage_instructions_rest_on_domain_site_found_and_ignore_failed_searches(self):
+        text = (Path(__file__).resolve().parent.parent / "agents" / "triage" / "CLAUDE.md").read_text(encoding="utf-8")
+        self.assertIn("domain_site_found", text)
+        self.assertIn("never a reason by itself", text)
+
 
 if __name__ == "__main__":
     unittest.main()
