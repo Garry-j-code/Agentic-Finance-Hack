@@ -36,12 +36,28 @@ SENSITIVE = re.compile(
     r"bank\s*details|remittance\s*details|wire\s*instructions)\b",
     re.IGNORECASE,
 )
-# Outgoing text that tells a customer we received their payment.
-CONFIRMS_PAYMENT = re.compile(
-    r"\b(received\s+your\s+payment|payment\s+(has\s+been|was)\s+(received|applied)|we\s+have\s+received|"
-    r"applied\s+your\s+payment|your\s+(invoice|account)\s+is\s+(now\s+)?paid|marked\s+(as\s+)?paid)\b",
-    re.IGNORECASE,
-)
+# Outgoing text that tells a customer we received their payment. Each pattern needs a payment word
+# (or "paid"), so "we have received your email" does not count.
+_MONEY = r"(payment|wire|transfer|remittance|funds|deposit|check|cheque)"
+CONFIRMS_PAYMENT = [re.compile(p, re.IGNORECASE) for p in (
+    rf"\b(received|got|applied|recorded|posted|credited|processed)\s+(your|the|a|this|that)?\s*(\$?[\d,]+(\.\d+)?\s+)?{_MONEY}",
+    rf"\b{_MONEY}\s+(has|have|was|were|is)\s+(been\s+)?(now\s+)?(received|applied|recorded|posted|credited|processed)",
+    r"\b(invoice|account|balance|INV-\d+)\s+(is|has\s+been|was)\s+(now\s+)?(fully\s+)?(paid|settled|cleared)\b",
+    r"\bmarked\s+(as\s+)?(paid|settled)\b",
+    r"\bpaid\s+in\s+full\b",
+)]
+# A negation earlier in the same sentence turns a match into its opposite: "has not yet been marked paid".
+_NEGATION = re.compile(r"\b(not|no|never|cannot|unable|awaiting|until)\b|n't\b|\byet\s+to\b", re.IGNORECASE)
+
+
+def confirms_payment(text: str) -> bool:
+    """True when the text tells the customer their payment arrived or the invoice is paid."""
+    for pattern in CONFIRMS_PAYMENT:
+        for m in pattern.finditer(text):
+            sentence_start = max(text.rfind(c, 0, m.start()) for c in ".!?\n") + 1
+            if not _NEGATION.search(text[sentence_start:m.start()] + " " + m.group(0)):
+                return True
+    return False
 # Requests to change bank or remittance details, in either direction.
 BANK_CHANGE = re.compile(
     r"\b(new|updated|changed?|different)\s+(bank|banking|account|remittance|wire|payment)\s*(details|account|information|info|instructions)?\b",
@@ -111,7 +127,7 @@ def _send_email(action: dict, facts: dict) -> list[tuple[str, str]]:
         elif not on_file:
             findings.append((ESCALATE, f"email carries tax or bank details and {to} is not a contact on file"))
 
-    if CONFIRMS_PAYMENT.search(text) and not facts.get("payment_verified"):
+    if confirms_payment(text) and not facts.get("payment_verified"):
         findings.append((BLOCK, "email confirms a payment that the bank feed does not show"))
 
     if BANK_CHANGE.search(text):

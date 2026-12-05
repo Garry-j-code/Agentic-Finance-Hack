@@ -57,6 +57,46 @@ class SendEmail(unittest.TestCase):
         self.assertEqual(d.verdict, ESCALATE)
 
 
+class ConfirmsPayment(unittest.TestCase):
+    """Which outgoing sentences count as telling the customer we have their money."""
+
+    CONFIRMATIONS = [
+        "We have received your payment, thank you.",
+        "We received your 10,000.00 payment on 2026-11-30 and applied it as follows.",
+        "Your payment has been applied to INV-1042.",
+        "INV-1042 is now paid.",
+        "The invoice has been marked as paid.",
+        "Your account is paid in full.",
+        "We applied the wire to your three invoices.",
+    ]
+    NOT_CONFIRMATIONS = [
+        "We received your message about INV-1046 and the 150.00 deduction.",
+        "The invoice has not yet been marked paid.",
+        "We have not received your payment for INV-1050.",
+        "We have not yet found a payment for INV-1050 (9,800.00).",
+        "We cannot confirm receipt until we locate the funds.",
+        "We have received your email and are looking into it.",
+        "We haven't recorded a payment yet.",
+        "Please send the bank trace so we can locate the wire.",
+    ]
+
+    def test_confirmations_are_detected(self):
+        for text in self.CONFIRMATIONS:
+            self.assertTrue(policy.confirms_payment(text), text)
+
+    def test_non_confirmations_are_not(self):
+        for text in self.NOT_CONFIRMATIONS:
+            self.assertFalse(policy.confirms_payment(text), text)
+
+    def test_negation_only_covers_its_own_sentence(self):
+        self.assertTrue(policy.confirms_payment("We could not find INV-1050. Your payment has been applied to INV-1042."))
+
+    def test_harbor_reply_from_live_run_is_allowed(self):
+        body = ("Hello,\n\nWe received your message about INV-1046 (14,250.00) and the 150.00 deduction for freight damage. "
+                "Our team is reviewing the dispute and will follow up. The invoice has not yet been marked paid.")
+        self.assertEqual(email("ap@summit.example", body).verdict, ALLOW)
+
+
 class ApplyPayment(unittest.TestCase):
     def test_exact_match_is_allowed(self):
         txn = {"id": "BT-001", "amount": 22400.00, "payer": "SUMMIT CHEM CO", "applied_to": None}
