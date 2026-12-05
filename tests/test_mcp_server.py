@@ -166,7 +166,8 @@ class ToolServer(unittest.TestCase):
             def login(self, *a): pass
             def send_message(self, msg): sent["msg"] = msg
         with mock.patch.object(mailbox.smtplib, "SMTP_SSL", FakeSMTP),              mock.patch.dict("os.environ", {"AR_MAIL_ADDRESS": "desk@example.com", "AR_MAIL_APP_PASSWORD": "x"}):
-            mailbox.send_email("ap@summit.example", "Re: W-9", "Attached is our W-9.", reply_to_key="MAIL-0001")
+            mailbox.send_email("ap@summit.example", "Your W-9 (tidied subject)", "Attached is our W-9.", reply_to_key="MAIL-0001")
+        self.assertEqual(sent["msg"]["Subject"], "Re: W-9 needed for INV-1042")  # thread's subject, not the caller's
         text = sent["msg"].get_content()
         self.assertTrue(text.startswith("Attached is our W-9."))
         self.assertIn("Dana Ruiz <ap@summit.example> wrote:", text)
