@@ -172,6 +172,14 @@ class ToolServer(unittest.TestCase):
         self.assertEqual(sent["msg"]["In-Reply-To"], "<m1@summit.example>")
         self.assertEqual(sent["msg"].get_content().strip(), "Attached is our W-9.")
 
+    def test_email_about_another_customers_invoice_is_escalated(self):
+        with mock.patch.object(mailbox, "send_email") as sent:
+            out = self.call("send_email", to="ap@summit.example", subject="Re: INV-1046", reason="status",
+                            body="Your INV-1046 deduction is under review.", reply_to_key="MAIL-0001")
+        sent.assert_not_called()
+        self.assertIn("Escalated", out)
+        self.assertIn("INV-1046 of Harbor Freight Logistics", out)
+
     def test_close_card(self):
         self.call("close_card", card_id="HAG-1", status="done", result="Sent W-9")
         card = json.loads((self.tmp / "hive" / "tasks.json").read_text())["tasks"][0]

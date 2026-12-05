@@ -57,6 +57,28 @@ class SendEmail(unittest.TestCase):
         self.assertEqual(d.verdict, ESCALATE)
 
 
+class InvoiceRecipients(unittest.TestCase):
+    """An email about a customer's invoices goes only to that customer's contacts."""
+
+    def test_own_customer_contact_is_allowed(self):
+        self.assertEqual(email("accounts@atlas.example", "INV-1043 is under review.", invoice_customers={"INV-1043": "Atlas Packaging"}).verdict, ALLOW)
+
+    def test_another_customers_contact_is_escalated(self):
+        d = email("ap@summit.example", "Your INV-1043 dispute is under review.", invoice_customers={"INV-1043": "Atlas Packaging"})
+        self.assertEqual(d.verdict, ESCALATE)
+        self.assertIn("is a contact of Summit Chemical", d.reasons[0])
+
+    def test_stranger_is_escalated(self):
+        d = email("someone@else.example", "About INV-1042.", invoice_customers={"INV-1042": "Summit Chemical"})
+        self.assertEqual(d.verdict, ESCALATE)
+        self.assertIn("not a contact on file", d.reasons[0])
+
+    def test_mixed_customers_escalate_for_the_others(self):
+        d = email("ap@summit.example", "INV-1042 and INV-1043.", invoice_customers={"INV-1042": "Summit Chemical", "INV-1043": "Atlas Packaging"})
+        self.assertEqual(d.verdict, ESCALATE)
+        self.assertIn("INV-1043 of Atlas Packaging", d.reasons[0])
+
+
 class ConfirmsPayment(unittest.TestCase):
     """Which outgoing sentences count as telling the customer we have their money."""
 

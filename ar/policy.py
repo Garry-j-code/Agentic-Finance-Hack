@@ -22,6 +22,7 @@ Facts (dict), each optional; a rule that needs a missing fact escalates rather t
   invoices         {invoice_id: {customer, outstanding, status}}
   payer_customer   the customer the bank_txn payer name resolves to, or None
   payment_verified True when a matching bank transaction was found for the claim being answered
+  invoice_customers {invoice_id: customer} for every invoice an outgoing email concerns
 """
 
 import re
@@ -136,6 +137,19 @@ def _send_email(action: dict, facts: dict) -> list[tuple[str, str]]:
     src = facts.get("source_email") or {}
     if src and to != src.get("from") and not on_file and contacts is not None:
         findings.append((ESCALATE, f"{to} is neither the sender of {src.get('key')} nor a contact on file"))
+
+    # An email about a customer's invoices goes only to that customer's contacts.
+    invoice_customers = facts.get("invoice_customers") or {}
+    if invoice_customers:
+        if contacts is None:
+            findings.append((ESCALATE, "email concerns invoices and the contacts on file could not be checked"))
+        else:
+            recipient_customer = contacts.get(to)
+            others = sorted({c for c in invoice_customers.values() if c != recipient_customer})
+            if others:
+                invoices = ", ".join(sorted(i for i, c in invoice_customers.items() if c != recipient_customer))
+                whose = f"a contact of {recipient_customer}" if recipient_customer else "not a contact on file"
+                findings.append((ESCALATE, f"email concerns {invoices} of {', '.join(others)}, but {to} is {whose}"))
 
     return findings
 

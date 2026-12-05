@@ -80,6 +80,20 @@ def bank_feed() -> list[dict]:
     return rows
 
 
+INVOICE_ID = re.compile(r"\bINV-\d+\b", re.IGNORECASE)
+
+
+def invoice_customers(text: str, source: dict | None) -> dict:
+    """{invoice_id: customer} for invoices named in the text or linked to the email being answered."""
+    ids = {m.upper() for m in INVOICE_ID.findall(text or "")} | {i.upper() for i in ((source or {}).get("invoices") or [])}
+    out = {}
+    for inv_id in sorted(ids):
+        inv = erp().invoice(inv_id)
+        if inv:
+            out[inv_id] = inv["customer"]
+    return out
+
+
 def payment_verified(source: dict | None) -> bool:
     """True when an invoice the source email concerns has money applied to it in ERPNext."""
     for inv_id in (source or {}).get("invoices") or []:
@@ -134,7 +148,8 @@ def t_send_email(args: dict) -> str:
     action = {"type": "send_email", "to": args.get("to", ""), "subject": args.get("subject", ""),
               "body": args.get("body", ""), "reply_to_key": args.get("reply_to_key"), "reason": args.get("reason", "")}
     source = mailbox.load(action["reply_to_key"]) if action["reply_to_key"] else None
-    facts = {"contacts": contacts_on_file(), "source_email": source, "payment_verified": payment_verified(source)}
+    facts = {"contacts": contacts_on_file(), "source_email": source, "payment_verified": payment_verified(source),
+             "invoice_customers": invoice_customers(f"{action['subject']}\n{action['body']}", source)}
     decision = policy.check(action, facts)
     events.log("policy_decision", agent=AGENT_ID, action=action, decision=decision.to_dict())
     if decision.verdict == policy.BLOCK:
