@@ -107,6 +107,23 @@ class ApplyPayment(unittest.TestCase):
         self.assertEqual(pay(txn, [], "Summit Chemical").verdict, BLOCK)
 
 
+class RouteEmail(unittest.TestCase):
+    def route(self, to, src={"key": "MAIL-0001", "label": "payment_claim"}, me="AR Triage"):
+        return check({"type": "route_email", "key": "MAIL-0001", "to_agent": to, "from_agent": me}, {"source_email": src})
+
+    def test_classified_email_to_approved_agent_is_allowed(self):
+        self.assertEqual(self.route("AR Resolver").verdict, ALLOW)
+
+    def test_unapproved_target_is_blocked(self):
+        self.assertEqual(self.route("Michael").verdict, BLOCK)
+
+    def test_unclassified_email_is_blocked(self):
+        self.assertEqual(self.route("AR Resolver", src={"key": "MAIL-0001"}).verdict, BLOCK)
+
+    def test_routing_to_itself_is_blocked(self):
+        self.assertEqual(self.route("AR Resolver", me="AR Resolver").verdict, BLOCK)
+
+
 class OtherActions(unittest.TestCase):
     def test_bank_detail_change_always_escalates(self):
         self.assertEqual(check({"type": "change_bank_details"}).verdict, ESCALATE)
