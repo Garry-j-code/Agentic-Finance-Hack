@@ -263,6 +263,13 @@ def watch(poll: bool = False, *, connect=None, sleep=time.sleep, max_cycles: int
 
 # --- outbound ---------------------------------------------------------------------------------------
 
+def reply_subject(original: dict) -> str:
+    """'Re: ' + the original subject. Gmail threads a reply only when the subject matches (ignoring 'Re:')."""
+    subject = (original.get("subject") or "").strip()
+    return subject if re.match(r"(?i)^re\s*:", subject) else f"Re: {subject}"
+
+
+
 def send_email(to: str, subject: str, body: str, reply_to_key: str | None = None) -> dict:
     """Send one email. Only the MCP server calls this, and only after ar.policy allowed the send.
     With reply_to_key it threads under that saved email."""
@@ -275,6 +282,8 @@ def send_email(to: str, subject: str, body: str, reply_to_key: str | None = None
     if reply_to_key and original is None:
         raise MailError(f"no saved email {reply_to_key}")
     sender = config.get("AR_MAIL_ADDRESS", required=True)
+    if original:
+        subject = reply_subject(original)  # replies keep the thread's subject, whatever the caller passed
     msg = EmailMessage()
     msg["From"], msg["To"], msg["Subject"] = sender, recipient, subject.strip()[:200]
     msg["Message-ID"] = make_msgid(domain=sender.split("@")[-1])

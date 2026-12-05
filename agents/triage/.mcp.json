@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "ar-tools": {
+      "command": "python",
+      "args": ["-m", "ar.mcp_server", "--role", "triage"],
+      "env": { "PYTHONPATH": "../.." }
+    }
+  }
+}

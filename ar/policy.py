@@ -13,6 +13,7 @@ Actions (dicts with a "type"):
   apply_payment    bank_txn_id, allocations [{invoice, amount}]
   update_invoice   invoice, fields {blocker?, reminders_paused?}
   change_bank_details   (any request to change where a customer pays us, or where we pay them)
+  route_email      key, to_agent, from_agent   (hand a classified email to another AR agent)
 
 Facts (dict), each optional; a rule that needs a missing fact escalates rather than guessing:
   contacts         {email: customer} for every contact on file
@@ -47,6 +48,8 @@ BANK_CHANGE = re.compile(
     re.IGNORECASE,
 )
 INVOICE_FIELDS = {"blocker", "reminders_paused"}
+# Agents an email may be handed to (Munder Difflin display names). Add an agent here when it joins.
+ROUTABLE_AGENTS = {"AR Resolver"}
 
 
 @dataclass
@@ -79,6 +82,7 @@ def check(action: dict, facts: dict | None = None) -> Decision:
         "apply_payment": _apply_payment,
         "update_invoice": _update_invoice,
         "change_bank_details": _change_bank_details,
+        "route_email": _route_email,
     }
     if kind not in rules:
         return Decision(BLOCK, [f"unknown action type {kind!r}"])
@@ -177,6 +181,21 @@ def _update_invoice(action: dict, facts: dict) -> list[tuple[str, str]]:
     extra = set((action.get("fields") or {})) - INVOICE_FIELDS
     if extra or not action.get("fields"):
         findings.append((BLOCK, f"only {sorted(INVOICE_FIELDS)} may be changed (got {sorted(extra) or 'nothing'})"))
+    return findings
+
+
+def _route_email(action: dict, facts: dict) -> list[tuple[str, str]]:
+    findings = []
+    target = action.get("to_agent")
+    if target not in ROUTABLE_AGENTS:
+        findings.append((BLOCK, f"{target!r} is not an agent emails may be routed to ({sorted(ROUTABLE_AGENTS)})"))
+    if target and target == action.get("from_agent"):
+        findings.append((BLOCK, "an agent cannot route an email to itself"))
+    src = facts.get("source_email")
+    if not src:
+        findings.append((BLOCK, f"no saved email {action.get('key')!r}"))
+    elif not src.get("label"):
+        findings.append((BLOCK, f"{src.get('key')} must be classified before it is routed"))
     return findings
 
 
