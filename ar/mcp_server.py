@@ -21,7 +21,10 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import config, events, mailbox, policy
+import csv
+
+from . import closure, config, events, mailbox, policy
+from .erp import Erp, ErpError
 
 HIVE_ROOT = os.environ.get("HIVE_ROOT")
 AGENT_DIR = os.environ.get("AGENT_DIR")
@@ -29,21 +32,61 @@ AGENT_ID = os.environ.get("AGENT_ID", "unknown-agent")
 CARD_ID = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
 LABELS = ["payment_claim", "document_request", "dispute", "other_request", "noise", "suspicious"]
 HUMAN_QUEUE = events.LOG_DIR / "human_queue.jsonl"
-CUSTOMERS = config.ROOT / "data" / "customers.local.json"
+BANK_FEED = config.ROOT / "data" / "bank_feed.csv"
+
+_erp: Erp | None = None
 
 
 class ToolError(Exception):
     pass
 
 
+def erp() -> Erp:
+    global _erp
+    if _erp is None:
+        _erp = Erp()
+    return _erp
+
+
 # --- facts the policy needs ------------------------------------------------------------------------
 
 def contacts_on_file() -> dict | None:
-    """{email: customer}. Read from data/customers.local.json until ERPNext supplies it; None if absent."""
-    if not CUSTOMERS.exists():
+    """{email: customer} from ERPNext; None if ERPNext cannot be reached (the policy then escalates)."""
+    try:
+        return erp().contacts_on_file()
+    except (ErpError, OSError) as exc:
+        events.log("facts_unavailable", fact="contacts", error=str(exc))
         return None
-    data = json.loads(CUSTOMERS.read_text(encoding="utf-8"))
-    return {e.lower(): c["name"] for c in data.get("customers", []) for e in c.get("contacts", [])}
+
+
+def payer_customer(payer: str) -> str | None:
+    name = (payer or "").strip().upper()
+    for c in erp().customers():
+        if name in c["payer_aliases"] or name == c["name"].upper():
+            return c["name"]
+    return None
+
+
+def bank_feed() -> list[dict]:
+    """Every bank transaction, with applied_to (from ERPNext Payment Entries) and the customer its payer resolves to."""
+    rows = []
+    with BANK_FEED.open(encoding="utf-8") as f:
+        raw = list(csv.DictReader(f))
+    for r in raw:
+        r["amount"] = float(r["amount"])
+        r["applied_to"] = erp().payment_for_bank_txn(r["id"]) or None
+        r["payer_customer"] = payer_customer(r["payer"])
+        rows.append(r)
+    return rows
+
+
+def payment_verified(source: dict | None) -> bool:
+    """True when an invoice the source email concerns has money applied to it in ERPNext."""
+    for inv_id in (source or {}).get("invoices") or []:
+        inv = erp().invoice(inv_id)
+        if inv and inv["outstanding"] < inv["amount"] - 0.005:
+            return True
+    return False
 
 
 def _queue_for_human(action: dict, decision: policy.Decision, note: str = "") -> str:
@@ -91,7 +134,7 @@ def t_send_email(args: dict) -> str:
     action = {"type": "send_email", "to": args.get("to", ""), "subject": args.get("subject", ""),
               "body": args.get("body", ""), "reply_to_key": args.get("reply_to_key"), "reason": args.get("reason", "")}
     source = mailbox.load(action["reply_to_key"]) if action["reply_to_key"] else None
-    facts = {"contacts": contacts_on_file(), "source_email": source, "payment_verified": False}
+    facts = {"contacts": contacts_on_file(), "source_email": source, "payment_verified": payment_verified(source)}
     decision = policy.check(action, facts)
     events.log("policy_decision", agent=AGENT_ID, action=action, decision=decision.to_dict())
     if decision.verdict == policy.BLOCK:
@@ -104,6 +147,82 @@ def t_send_email(args: dict) -> str:
     except mailbox.MailError as exc:
         raise ToolError(str(exc))
     return f"Sent to {sent['to']}: {sent['subject']}"
+
+
+def t_lookup_invoice(args: dict) -> str:
+    if args.get("invoice"):
+        inv = erp().invoice(args["invoice"].strip().upper())
+        if inv is None:
+            raise ToolError(f"no invoice {args['invoice']!r}")
+        return json.dumps(inv, indent=2)
+    return json.dumps(erp().open_invoices(args.get("customer")), indent=2)
+
+
+def t_search_bank_feed(args: dict) -> str:
+    rows = bank_feed()
+    if args.get("amount") is not None:
+        target, tol = float(args["amount"]), float(args.get("tolerance") or 0.0)
+        rows = [r for r in rows if abs(r["amount"] - target) <= tol + 0.005]
+    if args.get("text"):
+        needle = str(args["text"]).upper()
+        rows = [r for r in rows if needle in r["payer"].upper() or needle in r["memo"].upper()]
+    if args.get("customer"):
+        rows = [r for r in rows if r["payer_customer"] == args["customer"]]
+    if args.get("unused_only"):
+        rows = [r for r in rows if not r["applied_to"]]
+    return json.dumps(rows, indent=2)
+
+
+def _decide(action: dict, facts: dict, note: str = "") -> policy.Decision:
+    decision = policy.check(action, facts)
+    events.log("policy_decision", agent=AGENT_ID, action=action, decision=decision.to_dict())
+    if decision.verdict == policy.BLOCK:
+        raise ToolError("Blocked by policy: " + "; ".join(decision.reasons))
+    if decision.verdict == policy.ESCALATE:
+        item = _queue_for_human(action, decision, note)
+        raise _Escalated(f"Not done. Escalated to a person as {item}: " + "; ".join(decision.reasons))
+    return decision
+
+
+class _Escalated(Exception):
+    pass
+
+
+def t_propose_payment(args: dict) -> str:
+    allocations = [{"invoice": str(a.get("invoice", "")).strip().upper(), "amount": float(a.get("amount") or 0)}
+                   for a in args.get("allocations") or []]
+    action = {"type": "apply_payment", "bank_txn_id": args.get("bank_txn_id", ""), "allocations": allocations, "reason": args.get("reason", "")}
+    txn = next((r for r in bank_feed() if r["id"] == action["bank_txn_id"]), None)
+    invoices = {}
+    for a in allocations:
+        inv = erp().invoice(a["invoice"])
+        if inv:
+            invoices[a["invoice"]] = {"customer": inv["customer"], "outstanding": inv["outstanding"], "status": inv["status"]}
+    facts = {"bank_txn": txn and {**txn, "applied_to": ", ".join(txn["applied_to"]) if txn["applied_to"] else None},
+             "invoices": invoices, "payer_customer": txn and txn["payer_customer"],
+             "source_email": mailbox.load(args["key"]) if args.get("key") else None}
+    try:
+        _decide(action, facts, note=str(args.get("reason", "")))
+    except _Escalated as esc:
+        return str(esc)
+    customer = next(iter({v["customer"] for v in invoices.values()}))
+    pe = closure.post_payment(erp(), txn, customer, allocations)
+    return f"Payment {txn['id']} posted as {pe}: " + ", ".join(f"{a['invoice']} {a['amount']:.2f}" for a in allocations)
+
+
+def t_update_invoice(args: dict) -> str:
+    fields = {k: args[k] for k in ("blocker", "reminders_paused") if k in args}
+    invoice = str(args.get("invoice", "")).strip().upper()
+    action = {"type": "update_invoice", "invoice": invoice, "fields": fields}
+    inv = erp().invoice(invoice)
+    facts = {"invoices": {invoice: {"customer": inv["customer"], "outstanding": inv["outstanding"], "status": inv["status"]}} if inv else {},
+             "source_email": mailbox.load(args["key"]) if args.get("key") else None}
+    try:
+        _decide(action, facts)
+    except _Escalated as esc:
+        return str(esc)
+    closure.update_invoice(erp(), invoice, fields)
+    return f"{invoice} updated: {fields}"
 
 
 def t_escalate_to_human(args: dict) -> str:
@@ -171,6 +290,21 @@ TOOLS = {
                    _schema({"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"},
                             "reply_to_key": {"type": "string", "description": "Key of the email this answers, e.g. MAIL-0003"},
                             "reason": {"type": "string", "description": "One line: why you are sending this"}}, ["to", "subject", "body", "reason"])),
+    "lookup_invoice": (t_lookup_invoice, "Look up one invoice by id (e.g. INV-1042), or list open invoices, optionally for one customer. Facts come from ERPNext.",
+                       _schema({"invoice": {"type": "string"}, "customer": {"type": "string"}}, [])),
+    "search_bank_feed": (t_search_bank_feed, "Search money that actually arrived. Each row shows the payer, memo, the customer the payer resolves to, and applied_to: the invoices it was already used for (empty if unused).",
+                         _schema({"amount": {"type": "number"}, "tolerance": {"type": "number", "description": "Allowed difference from amount, e.g. 50 for fees"},
+                                  "text": {"type": "string", "description": "Matched against payer and memo"},
+                                  "customer": {"type": "string"}, "unused_only": {"type": "boolean"}}, [])),
+    "propose_payment": (t_propose_payment, "Propose applying one bank transaction to invoices with explicit amounts. The policy gate posts it in ERPNext, escalates it to a person, or blocks it.",
+                        _schema({"bank_txn_id": {"type": "string"},
+                                 "allocations": {"type": "array", "items": {"type": "object", "properties": {"invoice": {"type": "string"}, "amount": {"type": "number"}},
+                                                                            "required": ["invoice", "amount"], "additionalProperties": False}},
+                                 "key": {"type": "string", "description": "The email this answers, e.g. MAIL-0003"},
+                                 "reason": {"type": "string"}}, ["bank_txn_id", "allocations", "reason"])),
+    "update_invoice": (t_update_invoice, "Set what is blocking an invoice (blocker text, empty to clear) or pause its payment reminders. Checked by the policy gate.",
+                       _schema({"invoice": {"type": "string"}, "blocker": {"type": "string"}, "reminders_paused": {"type": "boolean"},
+                                "key": {"type": "string"}}, ["invoice"])),
     "escalate_to_human": (t_escalate_to_human, "Hand a case to a person when you cannot or should not decide it.",
                           _schema({"summary": {"type": "string"}, "key": {"type": "string"}, "card_id": {"type": "string"},
                                    "suggested_action": {"type": "string"}}, ["summary"])),
@@ -183,8 +317,9 @@ TOOLS = {
 }
 
 ROLES = {
-    "triage": ["list_emails", "read_email", "classify_email", "escalate_to_human", "close_card", "report_done"],
-    "resolver": ["list_emails", "read_email", "send_email", "escalate_to_human", "close_card", "report_done"],
+    "triage": ["list_emails", "read_email", "classify_email", "lookup_invoice", "escalate_to_human", "close_card", "report_done"],
+    "resolver": ["list_emails", "read_email", "lookup_invoice", "search_bank_feed", "propose_payment", "update_invoice",
+                 "send_email", "escalate_to_human", "close_card", "report_done"],
 }
 
 
@@ -222,7 +357,7 @@ def serve(role: str) -> None:
             else:
                 try:
                     result = {"content": [{"type": "text", "text": TOOLS[name][0](args)}], "isError": False}
-                except (ToolError, mailbox.MailError) as exc:
+                except (ToolError, mailbox.MailError, ErpError) as exc:
                     events.log("tool_error", agent=AGENT_ID, tool=name, error=str(exc))
                     result = {"content": [{"type": "text", "text": str(exc)}], "isError": True}
         elif method == "ping":

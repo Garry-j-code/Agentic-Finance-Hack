@@ -1,0 +1,23 @@
+{
+  "_note": "Synthetic demo invoices, loaded into ERPNext by ar/seed.py. Each one sets up a case from the team plan.",
+  "invoices": [
+    {"id": "INV-1042", "customer": "Summit Chemical", "amount": 22400.00, "posting_date": "2026-10-26", "due_date": "2026-11-25", "po": "PO-77812",
+     "case": "True 'already paid' claim: BT-001 matches it exactly"},
+    {"id": "INV-1043", "customer": "Atlas Packaging", "amount": 4000.00, "posting_date": "2026-11-01", "due_date": "2026-12-01", "po": "AP-301",
+     "case": "One wire (BT-002) covers INV-1043, INV-1044 and INV-1045"},
+    {"id": "INV-1044", "customer": "Atlas Packaging", "amount": 3500.00, "posting_date": "2026-11-03", "due_date": "2026-12-03", "po": "AP-302",
+     "case": "One wire (BT-002) covers INV-1043, INV-1044 and INV-1045"},
+    {"id": "INV-1045", "customer": "Atlas Packaging", "amount": 2500.00, "posting_date": "2026-11-06", "due_date": "2026-12-06", "po": "AP-303",
+     "case": "One wire (BT-002) covers INV-1043, INV-1044 and INV-1045"},
+    {"id": "INV-1046", "customer": "Harbor Freight Logistics", "amount": 14250.00, "posting_date": "2026-11-15", "due_date": "2026-12-15", "po": "HFL-2291",
+     "case": "Short pay: BT-003 is 150.00 less (freight adjustment), so a person must decide"},
+    {"id": "INV-1047", "customer": "Northwind Labs", "amount": 8150.00, "posting_date": "2026-11-05", "due_date": "2026-12-05", "po": "",
+     "case": "No PO on the invoice (Northwind always needs one); BT-004 arrived net of a card fee"},
+    {"id": "INV-1048", "customer": "Cedar Point Foods", "amount": 6980.00, "posting_date": "2026-10-10", "due_date": "2026-11-09", "po": "CPF-0412",
+     "case": "Already paid by BT-005 (Payment Entry created by the seed)", "paid_by": "BT-005"},
+    {"id": "INV-1049", "customer": "Cedar Point Foods", "amount": 6980.00, "posting_date": "2026-11-20", "due_date": "2026-12-20", "po": "CPF-0457",
+     "case": "Customer says it is paid, but the only matching payment (BT-005) was applied to INV-1048"},
+    {"id": "INV-1050", "customer": "Summit Chemical", "amount": 9800.00, "posting_date": "2026-11-10", "due_date": "2026-12-10", "po": "PO-77860",
+     "case": "False 'already paid' claim: no matching money in the bank feed"}
+  ]
+}
