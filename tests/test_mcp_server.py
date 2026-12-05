@@ -72,6 +72,14 @@ class ToolServer(unittest.TestCase):
         self.assertIn("send_email", mcp_server.ROLES["resolver"])
         self.assertNotIn("classify_email", mcp_server.ROLES["resolver"])
 
+    def test_read_email_says_whose_contact_the_sender_is(self):
+        shown = json.loads(self.call("read_email", key="MAIL-0001").split("\n\n--- EMAIL BODY")[0])
+        self.assertEqual(shown["sender_contact_of"], "Summit Chemical")
+        record = mailbox.load("MAIL-0001") | {"key": "MAIL-0002", "from": "gagan@elsewhere.example", "from_name": "Dana Ruiz"}
+        mailbox._save(record)
+        shown = json.loads(self.call("read_email", key="MAIL-0002").split("\n\n--- EMAIL BODY")[0])
+        self.assertIsNone(shown["sender_contact_of"])  # a familiar name proves nothing
+
     def test_read_and_classify(self):
         self.assertIn("We can't pay INV-1042", self.call("read_email", key="MAIL-0001"))
         self.call("classify_email", key="MAIL-0001", label="document_request", summary="needs W-9", invoices=["INV-1042"])
