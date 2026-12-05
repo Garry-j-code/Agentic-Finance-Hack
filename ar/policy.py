@@ -22,6 +22,7 @@ Facts (dict), each optional; a rule that needs a missing fact escalates rather t
   invoices         {invoice_id: {customer, outstanding, status}}
   payer_customer   the customer the bank_txn payer name resolves to, or None
   payment_verified True when a matching bank transaction was found for the claim being answered
+  invoice_customers {invoice_id: customer} for every invoice an outgoing email concerns
 """
 
 import re
@@ -36,12 +37,28 @@ SENSITIVE = re.compile(
     r"bank\s*details|remittance\s*details|wire\s*instructions)\b",
     re.IGNORECASE,
 )
-# Outgoing text that tells a customer we received their payment.
-CONFIRMS_PAYMENT = re.compile(
-    r"\b(received\s+your\s+payment|payment\s+(has\s+been|was)\s+(received|applied)|we\s+have\s+received|"
-    r"applied\s+your\s+payment|your\s+(invoice|account)\s+is\s+(now\s+)?paid|marked\s+(as\s+)?paid)\b",
-    re.IGNORECASE,
-)
+# Outgoing text that tells a customer we received their payment. Each pattern needs a payment word
+# (or "paid"), so "we have received your email" does not count.
+_MONEY = r"(payment|wire|transfer|remittance|funds|deposit|check|cheque)"
+CONFIRMS_PAYMENT = [re.compile(p, re.IGNORECASE) for p in (
+    rf"\b(received|got|applied|recorded|posted|credited|processed)\s+(your|the|a|this|that)?\s*(\$?[\d,]+(\.\d+)?\s+)?{_MONEY}",
+    rf"\b{_MONEY}\s+(has|have|was|were|is)\s+(been\s+)?(now\s+)?(received|applied|recorded|posted|credited|processed)",
+    r"\b(invoice|account|balance|INV-\d+)\s+(is|has\s+been|was)\s+(now\s+)?(fully\s+)?(paid|settled|cleared)\b",
+    r"\bmarked\s+(as\s+)?(paid|settled)\b",
+    r"\bpaid\s+in\s+full\b",
+)]
+# A negation earlier in the same sentence turns a match into its opposite: "has not yet been marked paid".
+_NEGATION = re.compile(r"\b(not|no|never|cannot|unable|awaiting|until)\b|n't\b|\byet\s+to\b", re.IGNORECASE)
+
+
+def confirms_payment(text: str) -> bool:
+    """True when the text tells the customer their payment arrived or the invoice is paid."""
+    for pattern in CONFIRMS_PAYMENT:
+        for m in pattern.finditer(text):
+            sentence_start = max(text.rfind(c, 0, m.start()) for c in ".!?\n") + 1
+            if not _NEGATION.search(text[sentence_start:m.start()] + " " + m.group(0)):
+                return True
+    return False
 # Requests to change bank or remittance details, in either direction.
 BANK_CHANGE = re.compile(
     r"\b(new|updated|changed?|different)\s+(bank|banking|account|remittance|wire|payment)\s*(details|account|information|info|instructions)?\b",
@@ -111,7 +128,7 @@ def _send_email(action: dict, facts: dict) -> list[tuple[str, str]]:
         elif not on_file:
             findings.append((ESCALATE, f"email carries tax or bank details and {to} is not a contact on file"))
 
-    if CONFIRMS_PAYMENT.search(text) and not facts.get("payment_verified"):
+    if confirms_payment(text) and not facts.get("payment_verified"):
         findings.append((BLOCK, "email confirms a payment that the bank feed does not show"))
 
     if BANK_CHANGE.search(text):
@@ -120,6 +137,19 @@ def _send_email(action: dict, facts: dict) -> list[tuple[str, str]]:
     src = facts.get("source_email") or {}
     if src and to != src.get("from") and not on_file and contacts is not None:
         findings.append((ESCALATE, f"{to} is neither the sender of {src.get('key')} nor a contact on file"))
+
+    # An email about a customer's invoices goes only to that customer's contacts.
+    invoice_customers = facts.get("invoice_customers") or {}
+    if invoice_customers:
+        if contacts is None:
+            findings.append((ESCALATE, "email concerns invoices and the contacts on file could not be checked"))
+        else:
+            recipient_customer = contacts.get(to)
+            others = sorted({c for c in invoice_customers.values() if c != recipient_customer})
+            if others:
+                invoices = ", ".join(sorted(i for i, c in invoice_customers.items() if c != recipient_customer))
+                whose = f"a contact of {recipient_customer}" if recipient_customer else "not a contact on file"
+                findings.append((ESCALATE, f"email concerns {invoices} of {', '.join(others)}, but {to} is {whose}"))
 
     return findings
 

@@ -72,6 +72,14 @@ class ToolServer(unittest.TestCase):
         self.assertIn("send_email", mcp_server.ROLES["resolver"])
         self.assertNotIn("classify_email", mcp_server.ROLES["resolver"])
 
+    def test_read_email_says_whose_contact_the_sender_is(self):
+        shown = json.loads(self.call("read_email", key="MAIL-0001").split("\n\n--- EMAIL BODY")[0])
+        self.assertEqual(shown["sender_contact_of"], "Summit Chemical")
+        record = mailbox.load("MAIL-0001") | {"key": "MAIL-0002", "from": "gagan@elsewhere.example", "from_name": "Dana Ruiz"}
+        mailbox._save(record)
+        shown = json.loads(self.call("read_email", key="MAIL-0002").split("\n\n--- EMAIL BODY")[0])
+        self.assertIsNone(shown["sender_contact_of"])  # a familiar name proves nothing
+
     def test_read_and_classify(self):
         self.assertIn("We can't pay INV-1042", self.call("read_email", key="MAIL-0001"))
         self.call("classify_email", key="MAIL-0001", label="document_request", summary="needs W-9", invoices=["INV-1042"])
@@ -171,6 +179,14 @@ class ToolServer(unittest.TestCase):
         self.assertEqual(sent["msg"]["Subject"], "Re: W-9 needed for INV-1042")  # thread's subject, not the caller's
         self.assertEqual(sent["msg"]["In-Reply-To"], "<m1@summit.example>")
         self.assertEqual(sent["msg"].get_content().strip(), "Attached is our W-9.")
+
+    def test_email_about_another_customers_invoice_is_escalated(self):
+        with mock.patch.object(mailbox, "send_email") as sent:
+            out = self.call("send_email", to="ap@summit.example", subject="Re: INV-1046", reason="status",
+                            body="Your INV-1046 deduction is under review.", reply_to_key="MAIL-0001")
+        sent.assert_not_called()
+        self.assertIn("Escalated", out)
+        self.assertIn("INV-1046 of Harbor Freight Logistics", out)
 
     def test_close_card(self):
         self.call("close_card", card_id="HAG-1", status="done", result="Sent W-9")

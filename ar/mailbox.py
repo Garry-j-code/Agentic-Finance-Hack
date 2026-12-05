@@ -21,6 +21,7 @@ import ssl
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import make_msgid, parseaddr
 
@@ -30,6 +31,11 @@ MAILBOX = config.ROOT / "data" / "mailbox"
 MAX_BODY_CHARS = 6000
 MAX_WAKE_TRIES = 5
 WAKE_RETRY_SECONDS = 30
+NET_TIMEOUT = 30  # seconds; without it a half-closed Gmail connection can hang the watcher (lifted while idling)
+LOOKBACK_DAYS = 2  # how far back each check looks for mail not saved yet
+# How often the IDLE wait is renewed, with a catch-up check each time. Gmail's new-mail notice over IDLE
+# arrived ~24 s late in tests and sometimes not for minutes, so the catch-up check bounds the delay.
+IDLE_RENEW_SECONDS = 60
 KEY = re.compile(r"^MAIL-\d{4,}$")
 ADDRESS = re.compile(r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$")
 
@@ -125,7 +131,7 @@ def parse(raw: bytes) -> dict:
 # --- inbound: the one IMAP connection ---------------------------------------------------------------
 
 def _imap() -> imaplib.IMAP4_SSL:
-    box = imaplib.IMAP4_SSL(config.get("AR_MAIL_IMAP_HOST", "imap.gmail.com"))
+    box = imaplib.IMAP4_SSL(config.get("AR_MAIL_IMAP_HOST", "imap.gmail.com"), timeout=NET_TIMEOUT)
     box.login(config.get("AR_MAIL_ADDRESS", required=True), config.get("AR_MAIL_APP_PASSWORD", required=True))
     return box
 
@@ -186,23 +192,38 @@ def _has_pending_wakes() -> bool:
     return False
 
 
+def _identity(record: dict) -> str:
+    """What makes an email unique: its Message-ID, or sender + date + subject when it has none."""
+    return record.get("message_id") or f"{record.get('from')}|{record.get('date')}|{record.get('subject')}"
+
+
 def poll_once(box: imaplib.IMAP4_SSL) -> int:
-    """Save and announce every unread email, then mark it read. Returns how many were new."""
+    """Save and announce every email of the last LOOKBACK_DAYS not saved before, read or unread, then mark it read.
+
+    New mail is recognised by its Message-ID, not by Gmail's unread flag: anything that marks mail read
+    (the inbox open in a browser, a second watcher) would otherwise hide it from the agents for good.
+    Returns how many were new.
+    """
     own = config.get("AR_MAIL_ADDRESS", required=True).lower()
-    known = _known_message_ids()
+    known = _known_message_ids() | {_identity(json.loads(p.read_text(encoding="utf-8"))) for p in MAILBOX.glob("MAIL-*.json")}
     box.select("INBOX")
-    _, data = box.search(None, "UNSEEN")
+    since = (datetime.now(timezone.utc) - timedelta(days=LOOKBACK_DAYS)).strftime("%d-%b-%Y")
+    _, data = box.search(None, f"SINCE {since}")
     new = 0
     for num in data[0].split():
+        _, head = box.fetch(num, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID FROM DATE SUBJECT)])")
+        header = email.message_from_bytes(head[0][1])
+        peek = {"message_id": header.get("Message-ID", "").strip(), "from": parseaddr(_decode(header.get("From", "")))[1].lower(),
+                "date": header.get("Date", ""), "subject": _decode(header.get("Subject", "")) or "(no subject)"}
+        if peek["from"] == own or _identity(peek) in known:
+            continue
         _, parts = box.fetch(num, "(BODY.PEEK[])")
         record = parse(parts[0][1])
-        if record["from"] == own or (record["message_id"] and record["message_id"] in known):
-            box.store(num, "+FLAGS", "\\Seen")
-            continue
         record["key"] = _next_key()
         _save(record)
         _try_wake(record)
         box.store(num, "+FLAGS", "\\Seen")
+        known.add(_identity(record))
         events.log("mail_received", key=record["key"], sender=record["from"], subject=record["subject"], task=record.get("task"))
         new += 1
     return new
@@ -220,12 +241,21 @@ def _require_wake_config() -> None:
 
 def _wait_for_new_mail(box, seconds: int) -> bool:
     """Wait on IMAP IDLE until the server reports new mail or `seconds` pass. True if it reported mail.
-    Gmail drops an idle line after about 30 minutes, so the caller renews well before that."""
-    with box.idle(duration=seconds) as idler:
-        for kind, _data in idler:
-            if kind in ("EXISTS", "RECENT"):
-                return True
-    return False
+    Gmail drops an idle line after about 30 minutes, so the caller renews well before that.
+    The connection's NET_TIMEOUT is lifted while idling (a quiet wait is normal) and restored afterwards."""
+    sock = getattr(box, "sock", None)
+    previous = sock.gettimeout() if sock is not None else None
+    if sock is not None:
+        sock.settimeout(None)
+    try:
+        with box.idle(duration=seconds) as idler:
+            for kind, _data in idler:
+                if kind in ("EXISTS", "RECENT"):
+                    return True
+        return False
+    finally:
+        if sock is not None:
+            sock.settimeout(previous)
 
 
 def watch(poll: bool = False, *, connect=None, sleep=time.sleep, max_cycles: int | None = None) -> None:
@@ -233,7 +263,7 @@ def watch(poll: bool = False, *, connect=None, sleep=time.sleep, max_cycles: int
     otherwise, or with poll=True, checks every AR_MAIL_POLL_SECONDS. `connect`, `sleep` and `max_cycles` are test hooks."""
     _require_wake_config()
     connect = connect or _imap
-    renew = int(config.get("AR_MAIL_IDLE_RENEW_SECONDS", "1500"))
+    renew = int(config.get("AR_MAIL_IDLE_RENEW_SECONDS", str(IDLE_RENEW_SECONDS)))
     interval = int(config.get("AR_MAIL_POLL_SECONDS", "15"))
     use_idle = not poll and hasattr(imaplib.IMAP4, "idle")
     mode = f"waiting for new mail (IDLE, renewed every {renew}s)" if use_idle else f"checking every {interval}s"
@@ -290,7 +320,7 @@ def send_email(to: str, subject: str, body: str, reply_to_key: str | None = None
     if original and original.get("message_id"):
         msg["In-Reply-To"] = msg["References"] = original["message_id"]
     msg.set_content(body)
-    with smtplib.SMTP_SSL(config.get("AR_MAIL_SMTP_HOST", "smtp.gmail.com"), 465, context=ssl.create_default_context()) as smtp:
+    with smtplib.SMTP_SSL(config.get("AR_MAIL_SMTP_HOST", "smtp.gmail.com"), 465, context=ssl.create_default_context(), timeout=NET_TIMEOUT) as smtp:
         smtp.login(sender, config.get("AR_MAIL_APP_PASSWORD", required=True))
         smtp.send_message(msg)
     sent = {"to": recipient, "subject": msg["Subject"], "message_id": msg["Message-ID"], "reply_to": reply_to_key}
@@ -309,7 +339,7 @@ def check() -> None:
     _, data = box.search(None, "UNSEEN")
     box.logout()
     print(f"IMAP ok: {len(data[0].split())} unread in INBOX")
-    with smtplib.SMTP_SSL(config.get("AR_MAIL_SMTP_HOST", "smtp.gmail.com"), 465, context=ssl.create_default_context()) as smtp:
+    with smtplib.SMTP_SSL(config.get("AR_MAIL_SMTP_HOST", "smtp.gmail.com"), 465, context=ssl.create_default_context(), timeout=NET_TIMEOUT) as smtp:
         smtp.login(config.get("AR_MAIL_ADDRESS", required=True), config.get("AR_MAIL_APP_PASSWORD", required=True))
     print("SMTP ok")
 
