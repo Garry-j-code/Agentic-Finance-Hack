@@ -157,12 +157,15 @@ class ToolServer(unittest.TestCase):
         self.assertNotIn("We can't pay", sent[0]["body"])  # the raw customer text is not forwarded
         self.assertEqual(mailbox.load("MAIL-0001")["routed_to"], "AR Resolver")
 
-    def test_close_card_and_report(self):
+    def test_close_card(self):
         self.call("close_card", card_id="HAG-1", status="done", result="Sent W-9")
         card = json.loads((self.tmp / "hive" / "tasks.json").read_text())["tasks"][0]
         self.assertEqual((card["status"], card["result"]), ("done", "Sent W-9"))
-        self.call("report_done", card_id="HAG-1", subject="INV-1042: sent W-9", body="Sent.")
-        self.assertEqual(len(list((self.tmp / "hive" / "agents" / "a1" / "outbox").glob("*.json"))), 1)
+
+    def test_no_role_can_message_the_orchestrator(self):
+        self.assertNotIn("report_done", mcp_server.TOOLS)
+        for tools in mcp_server.ROLES.values():
+            self.assertTrue(set(tools) <= set(mcp_server.TOOLS))
 
 
 if __name__ == "__main__":

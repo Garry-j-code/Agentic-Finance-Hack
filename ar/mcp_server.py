@@ -308,18 +308,6 @@ def t_route_to_agent(args: dict) -> str:
     return f"{record['key']} routed to {target}."
 
 
-def t_report_done(args: dict) -> str:
-    card_id, subject, body = args.get("card_id", ""), str(args.get("subject", "")).strip(), str(args.get("body", "")).strip()
-    if not CARD_ID.match(card_id) or not subject or not body:
-        raise ToolError("need card_id, subject and body")
-    msg = {"to": "god", "act": "done", "subject": subject[:200], "body": body[:2000], "work": card_id}
-    if args.get("in_reply_to"):
-        msg["in_reply_to"] = str(args["in_reply_to"])[:120]
-    _hive_send(msg, f"{card_id}-done")
-    events.log("reported_done", agent=AGENT_ID, card=card_id, subject=subject)
-    return "Reported done to the orchestrator."
-
-
 # --- tool definitions -------------------------------------------------------------------------------
 
 def _schema(props: dict, required: list[str]) -> dict:
@@ -361,18 +349,15 @@ TOOLS = {
     "escalate_to_human": (t_escalate_to_human, "Hand a case to a person when you cannot or should not decide it.",
                           _schema({"summary": {"type": "string"}, "key": {"type": "string"}, "card_id": {"type": "string"},
                                    "suggested_action": {"type": "string"}}, ["summary"])),
-    "close_card": (t_close_card, "Close the task card for the work you just finished: 'done', or 'blocked' when a person must look at it. Call once per email, after acting.",
+    "close_card": (t_close_card, "Close the task card for the work you just finished: 'done', or 'blocked' when a person must look at it. Call once per email, last.",
                    _schema({"card_id": {"type": "string"}, "status": {"type": "string", "enum": ["done", "blocked"]},
                             "result": {"type": "string", "description": "One line: what you did, or why you did nothing"}}, ["card_id", "status", "result"])),
-    "report_done": (t_report_done, "Tell the orchestrator you finished. Call last, once per email, after close_card.",
-                    _schema({"card_id": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"},
-                             "in_reply_to": {"type": "string"}}, ["card_id", "subject", "body"])),
 }
 
 ROLES = {
-    "triage": ["list_emails", "read_email", "classify_email", "lookup_invoice", "route_to_agent", "escalate_to_human", "close_card", "report_done"],
+    "triage": ["list_emails", "read_email", "classify_email", "lookup_invoice", "route_to_agent", "escalate_to_human", "close_card"],
     "resolver": ["list_emails", "read_email", "lookup_invoice", "search_bank_feed", "propose_payment", "update_invoice",
-                 "send_email", "escalate_to_human", "close_card", "report_done"],
+                 "send_email", "escalate_to_human", "close_card"],
 }
 
 

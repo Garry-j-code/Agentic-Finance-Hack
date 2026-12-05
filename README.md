@@ -144,7 +144,8 @@ The triage and resolver agents will run in Munder Difflin with the locked-down l
 | `propose_payment` | no | yes | yes: posts, escalates or blocks |
 | `update_invoice` | no | yes | yes |
 | `send_email` | no | yes | yes: sends, escalates or blocks |
-| `escalate_to_human`, `close_card`, `report_done` | yes | yes | no |
+| `route_to_agent` | yes | no | yes: only to agents on `ROUTABLE_AGENTS` |
+| `escalate_to_human`, `close_card` | yes | yes | no |
 
 ## Policy rules
 
