@@ -1,7 +1,9 @@
 """The AR desk's mailbox: one IMAP watcher in, SMTP out. Plumbing only: no rules live here.
 
-  python -m ar.mailbox check     log in over IMAP and SMTP, change nothing
-  python -m ar.mailbox watch     save each new email to data/mailbox/ and wake the triage agent
+  python -m ar.mailbox check          log in over IMAP and SMTP, change nothing
+  python -m ar.mailbox watch          save each new email to data/mailbox/ and wake the triage agent; the mail
+                                      server tells us when mail arrives (IMAP IDLE), no checking every few seconds
+  python -m ar.mailbox watch --poll   the old way: check every AR_MAIL_POLL_SECONDS (for Python older than 3.14)
 
 Agents never log in to Gmail. The watcher saves every new email as data/mailbox/<key>.json and posts
 only its key and headers to the triage webhook. Agents read and send through the MCP server's tools,
@@ -26,6 +28,8 @@ from . import config, events
 
 MAILBOX = config.ROOT / "data" / "mailbox"
 MAX_BODY_CHARS = 6000
+MAX_WAKE_TRIES = 5
+WAKE_RETRY_SECONDS = 30
 KEY = re.compile(r"^MAIL-\d{4,}$")
 ADDRESS = re.compile(r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$")
 
@@ -139,7 +143,47 @@ def _wake_triage(record: dict) -> dict:
         headers={"content-type": "application/json", "x-md-webhook-secret": config.get("MD_WEBHOOK_SECRET", required=True)},
     )
     with urllib.request.urlopen(req, timeout=15) as r:
-        return json.loads(r.read() or b"{}")
+        body = r.read()
+    try:
+        return json.loads(body or b"{}")
+    except ValueError:
+        return {}  # the doorbell rang; an unreadable reply is not a reason to ring it again
+
+
+def _try_wake(record: dict) -> bool:
+    """Ring the triage webhook for a saved email. If it fails the record stays marked pending so a later cycle retries."""
+    try:
+        record["task"] = _wake_triage(record).get("taskId")
+        record.pop("wake_pending", None)
+        _save(record)
+        return True
+    except (urllib.error.URLError, OSError) as exc:
+        record["wake_pending"] = True
+        record["wake_tries"] = record.get("wake_tries", 0) + 1
+        _save(record)
+        events.log("mail_wake_failed", key=record["key"], tries=record["wake_tries"], error=str(exc))
+        if record["wake_tries"] >= MAX_WAKE_TRIES:
+            events.log("mail_wake_gave_up", key=record["key"], tries=record["wake_tries"])
+        return False
+
+
+def retry_pending_wakes() -> int:
+    """Ring again for saved emails whose wake-up failed earlier. Gives up after MAX_WAKE_TRIES. Returns how many succeeded."""
+    done = 0
+    for path in sorted(MAILBOX.glob("MAIL-*.json")):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if record.get("wake_pending") and record.get("wake_tries", 0) < MAX_WAKE_TRIES:
+            done += _try_wake(record)
+    return done
+
+
+def _has_pending_wakes() -> bool:
+    """True if any saved email still waits for a wake-up retry."""
+    for path in MAILBOX.glob("MAIL-*.json"):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if record.get("wake_pending") and record.get("wake_tries", 0) < MAX_WAKE_TRIES:
+            return True
+    return False
 
 
 def poll_once(box: imaplib.IMAP4_SSL) -> int:
@@ -157,32 +201,64 @@ def poll_once(box: imaplib.IMAP4_SSL) -> int:
             continue
         record["key"] = _next_key()
         _save(record)
-        try:
-            record["task"] = _wake_triage(record).get("taskId")
-            _save(record)
-        except (urllib.error.URLError, OSError) as exc:
-            events.log("mail_wake_failed", key=record["key"], error=str(exc))
+        _try_wake(record)
         box.store(num, "+FLAGS", "\\Seen")
         events.log("mail_received", key=record["key"], sender=record["from"], subject=record["subject"], task=record.get("task"))
         new += 1
     return new
 
 
-def watch() -> None:
+def _require_wake_config() -> None:
+    """Stop at startup, with a clear message, if the triage webhook is not set up (not halfway through an email)."""
+    missing = [name for name in ("AR_WEBHOOK_URL", "MD_WEBHOOK_SECRET") if not config.get(name)]
+    if missing:
+        raise SystemExit(
+            f"Cannot start the watcher: {', '.join(missing)} not set in .env. Create the webhook trigger in "
+            "Munder Difflin (Triggers tab) and copy its URL and secret into .env."
+        )
+
+
+def _wait_for_new_mail(box, seconds: int) -> bool:
+    """Wait on IMAP IDLE until the server reports new mail or `seconds` pass. True if it reported mail.
+    Gmail drops an idle line after about 30 minutes, so the caller renews well before that."""
+    with box.idle(duration=seconds) as idler:
+        for kind, _data in idler:
+            if kind in ("EXISTS", "RECENT"):
+                return True
+    return False
+
+
+def watch(poll: bool = False, *, connect=None, sleep=time.sleep, max_cycles: int | None = None) -> None:
+    """Save and announce new emails as they arrive. Uses IMAP IDLE (the server tells us) when Python has it,
+    otherwise, or with poll=True, checks every AR_MAIL_POLL_SECONDS. `connect`, `sleep` and `max_cycles` are test hooks."""
+    _require_wake_config()
+    connect = connect or _imap
+    renew = int(config.get("AR_MAIL_IDLE_RENEW_SECONDS", "1500"))
     interval = int(config.get("AR_MAIL_POLL_SECONDS", "15"))
-    print(f"Watching {config.get('AR_MAIL_ADDRESS', required=True)} every {interval}s (Ctrl+C to stop)")
-    box = None
-    while True:
+    use_idle = not poll and hasattr(imaplib.IMAP4, "idle")
+    mode = f"waiting for new mail (IDLE, renewed every {renew}s)" if use_idle else f"checking every {interval}s"
+    print(f"Watching {config.get('AR_MAIL_ADDRESS', required=True)}, {mode} (Ctrl+C to stop)")
+    box, delay, cycles = None, 0, 0
+    while max_cycles is None or cycles < max_cycles:
+        cycles += 1
         try:
-            box = box or _imap()
-            n = poll_once(box)
+            box = box or connect()
+            retry_pending_wakes()
+            n = poll_once(box)  # also the catch-up check after every renewal and reconnect
+            delay = 0
             if n:
                 print(f"{n} new email(s)")
+            if use_idle:
+                # While a wake-up is waiting to be retried, come back soon instead of after a full renewal.
+                _wait_for_new_mail(box, min(renew, WAKE_RETRY_SECONDS) if _has_pending_wakes() else renew)
+            else:
+                sleep(interval)
         except (imaplib.IMAP4.error, OSError) as exc:
             events.log("mail_poll_failed", error=str(exc))
-            print(f"poll failed, reconnecting: {exc}")
+            delay = min(max(delay * 2, 5), 60)
+            print(f"connection problem, reconnecting in {delay}s: {exc}")
             box = None
-        time.sleep(interval)
+            sleep(delay)
 
 
 # --- outbound ---------------------------------------------------------------------------------------
@@ -232,7 +308,9 @@ def check() -> None:
 def main() -> None:
     p = argparse.ArgumentParser(prog="python -m ar.mailbox")
     p.add_argument("cmd", choices=["check", "watch"])
-    {"check": check, "watch": watch}[p.parse_args().cmd]()
+    p.add_argument("--poll", action="store_true", help="watch by checking every AR_MAIL_POLL_SECONDS instead of using IDLE")
+    args = p.parse_args()
+    check() if args.cmd == "check" else watch(poll=args.poll)
 
 
 if __name__ == "__main__":

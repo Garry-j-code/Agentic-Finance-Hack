@@ -131,7 +131,7 @@ The tests run offline (no Gmail, no ERPNext). The mailbox check logs in only.
 
 ### 7. Agents (next)
 
-The triage and resolver agents will run in Munder Difflin with the locked-down launch command proven in the spike: no built-in tools, only our MCP server (`python -m ar.mcp_server --role triage` or `--role resolver`). The mail watcher (`python -m ar.mailbox watch`) wakes triage through a Munder Difflin webhook, configured with `AR_WEBHOOK_URL` and `MD_WEBHOOK_SECRET` in `.env`. Instructions will be added here when the agents are built; until then, the spike section below shows how Munder Difflin is set up.
+The triage and resolver agents will run in Munder Difflin with the locked-down launch command proven in the spike: no built-in tools, only our MCP server (`python -m ar.mcp_server --role triage` or `--role resolver`). The mail watcher (`python -m ar.mailbox watch`) waits on IMAP IDLE: Gmail tells it the moment an email arrives (a few seconds), and it renews the wait every `AR_MAIL_IDLE_RENEW_SECONDS` (default 1500) with a catch-up check each time, so nothing is missed. IDLE needs Python 3.14 or newer; on older Python, or with `--poll`, it checks every `AR_MAIL_POLL_SECONDS` instead. Run only one watcher per inbox. If the webhook is down, the email is still saved and the wake-up is retried up to 5 times. The watcher refuses to start if `AR_WEBHOOK_URL` or `MD_WEBHOOK_SECRET` is empty. It wakes triage through a Munder Difflin webhook, configured with `AR_WEBHOOK_URL` and `MD_WEBHOOK_SECRET` in `.env`. Instructions will be added here when the agents are built; until then, the spike section below shows how Munder Difflin is set up.
 
 ## Tools by agent role
 
