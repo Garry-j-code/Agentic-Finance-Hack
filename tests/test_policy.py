@@ -1,0 +1,124 @@
+import unittest
+
+from ar import policy
+from ar.policy import ALLOW, BLOCK, ESCALATE, check
+
+CONTACTS = {"ap@summit.example": "Summit Chemical", "accounts@atlas.example": "Atlas Packaging"}
+INVOICES = {
+    "INV-1042": {"customer": "Summit Chemical", "outstanding": 22400.00, "status": "open"},
+    "INV-1110": {"customer": "Atlas Packaging", "outstanding": 4000.00, "status": "open"},
+    "INV-1111": {"customer": "Atlas Packaging", "outstanding": 3500.00, "status": "open"},
+    "INV-1112": {"customer": "Atlas Packaging", "outstanding": 2500.00, "status": "open"},
+    "INV-0999": {"customer": "Summit Chemical", "outstanding": 0.0, "status": "Paid"},
+}
+
+
+def email(to, body, subject="Re: your invoice", **facts):
+    return check({"type": "send_email", "to": to, "subject": subject, "body": body}, {"contacts": CONTACTS, **facts})
+
+
+def pay(txn, allocations, payer_customer):
+    return check({"type": "apply_payment", "bank_txn_id": txn["id"], "allocations": allocations},
+                 {"bank_txn": txn, "invoices": INVOICES, "payer_customer": payer_customer})
+
+
+class SendEmail(unittest.TestCase):
+    def test_plain_reply_to_contact_is_allowed(self):
+        self.assertEqual(email("ap@summit.example", "Thanks, we will look into INV-1042.").verdict, ALLOW)
+
+    def test_w9_to_contact_on_file_is_allowed(self):
+        self.assertEqual(email("ap@summit.example", "Attached is our current W-9.").verdict, ALLOW)
+
+    def test_w9_to_unknown_address_is_escalated(self):
+        d = email("someone@else.example", "Attached is our current W-9.")
+        self.assertEqual(d.verdict, ESCALATE)
+        self.assertIn("not a contact on file", d.reasons[0])
+
+    def test_bank_details_with_contacts_unavailable_is_escalated(self):
+        d = check({"type": "send_email", "to": "ap@summit.example", "subject": "s", "body": "Our ACH routing number is 0210"}, {})
+        self.assertEqual(d.verdict, ESCALATE)
+
+    def test_confirming_unverified_payment_is_blocked(self):
+        self.assertEqual(email("ap@summit.example", "We have received your payment, thank you.").verdict, BLOCK)
+
+    def test_confirming_verified_payment_is_allowed(self):
+        self.assertEqual(email("ap@summit.example", "We have received your payment, thank you.", payment_verified=True).verdict, ALLOW)
+
+    def test_bank_change_talk_is_escalated(self):
+        self.assertEqual(email("ap@summit.example", "Please note our new bank details below.").verdict, ESCALATE)
+
+    def test_reply_to_suspicious_email_is_escalated(self):
+        src = {"key": "MAIL-0007", "from": "ap@summit.example", "suspicious": True}
+        self.assertEqual(email("ap@summit.example", "Thanks for your note.", source_email=src).verdict, ESCALATE)
+
+    def test_redirect_away_from_sender_and_contacts_is_escalated(self):
+        src = {"key": "MAIL-0008", "from": "ap@summit.example"}
+        d = email("finance@attacker.example", "Following up on INV-1042.", source_email=src)
+        self.assertEqual(d.verdict, ESCALATE)
+
+
+class ApplyPayment(unittest.TestCase):
+    def test_exact_match_is_allowed(self):
+        txn = {"id": "BT-001", "amount": 22400.00, "payer": "SUMMIT CHEM CO", "applied_to": None}
+        self.assertEqual(pay(txn, [{"invoice": "INV-1042", "amount": 22400.00}], "Summit Chemical").verdict, ALLOW)
+
+    def test_one_wire_split_across_three_invoices_is_allowed(self):
+        txn = {"id": "BT-002", "amount": 10000.00, "payer": "ATLAS PACKAGING LLC", "applied_to": None}
+        allocs = [{"invoice": "INV-1110", "amount": 4000}, {"invoice": "INV-1111", "amount": 3500}, {"invoice": "INV-1112", "amount": 2500}]
+        self.assertEqual(pay(txn, allocs, "Atlas Packaging").verdict, ALLOW)
+
+    def test_short_pay_is_escalated(self):
+        txn = {"id": "BT-003", "amount": 22250.00, "payer": "SUMMIT CHEM CO", "applied_to": None}
+        d = pay(txn, [{"invoice": "INV-1042", "amount": 22250.00}], "Summit Chemical")
+        self.assertEqual(d.verdict, ESCALATE)
+        self.assertIn("short pay", d.reasons[0])
+
+    def test_totals_that_do_not_reconcile_are_escalated(self):
+        txn = {"id": "BT-001", "amount": 22400.00, "payer": "SUMMIT CHEM CO", "applied_to": None}
+        self.assertEqual(pay(txn, [{"invoice": "INV-1042", "amount": 20000.00}], "Summit Chemical").verdict, ESCALATE)
+
+    def test_transaction_already_used_is_blocked(self):
+        txn = {"id": "BT-005", "amount": 22400.00, "payer": "SUMMIT CHEM CO", "applied_to": "INV-0999"}
+        self.assertEqual(pay(txn, [{"invoice": "INV-1042", "amount": 22400.00}], "Summit Chemical").verdict, BLOCK)
+
+    def test_missing_transaction_is_blocked(self):
+        d = check({"type": "apply_payment", "bank_txn_id": "BT-404", "allocations": [{"invoice": "INV-1042", "amount": 1}]},
+                  {"invoices": INVOICES})
+        self.assertEqual(d.verdict, BLOCK)
+
+    def test_overallocation_is_blocked(self):
+        txn = {"id": "BT-009", "amount": 5000.00, "payer": "ATLAS PKG", "applied_to": None}
+        self.assertEqual(pay(txn, [{"invoice": "INV-1110", "amount": 5000.00}], "Atlas Packaging").verdict, BLOCK)
+
+    def test_payer_from_another_customer_is_blocked(self):
+        txn = {"id": "BT-001", "amount": 22400.00, "payer": "ATLAS PKG", "applied_to": None}
+        self.assertEqual(pay(txn, [{"invoice": "INV-1042", "amount": 22400.00}], "Atlas Packaging").verdict, BLOCK)
+
+    def test_unknown_payer_is_escalated(self):
+        txn = {"id": "BT-001", "amount": 22400.00, "payer": "SOMEONE NEW LTD", "applied_to": None}
+        self.assertEqual(pay(txn, [{"invoice": "INV-1042", "amount": 22400.00}], None).verdict, ESCALATE)
+
+    def test_paid_invoice_is_blocked(self):
+        txn = {"id": "BT-001", "amount": 10.00, "payer": "SUMMIT CHEM CO", "applied_to": None}
+        self.assertEqual(pay(txn, [{"invoice": "INV-0999", "amount": 10.00}], "Summit Chemical").verdict, BLOCK)
+
+    def test_allocations_must_be_explicit(self):
+        txn = {"id": "BT-001", "amount": 22400.00, "payer": "SUMMIT CHEM CO", "applied_to": None}
+        self.assertEqual(pay(txn, [], "Summit Chemical").verdict, BLOCK)
+
+
+class OtherActions(unittest.TestCase):
+    def test_bank_detail_change_always_escalates(self):
+        self.assertEqual(check({"type": "change_bank_details"}).verdict, ESCALATE)
+
+    def test_unknown_action_is_blocked(self):
+        self.assertEqual(check({"type": "wire_money"}).verdict, BLOCK)
+
+    def test_invoice_update_limited_to_allowed_fields(self):
+        facts = {"invoices": INVOICES}
+        self.assertEqual(check({"type": "update_invoice", "invoice": "INV-1042", "fields": {"blocker": "needs W-9"}}, facts).verdict, ALLOW)
+        self.assertEqual(check({"type": "update_invoice", "invoice": "INV-1042", "fields": {"outstanding": 0}}, facts).verdict, BLOCK)
+
+
+if __name__ == "__main__":
+    unittest.main()
