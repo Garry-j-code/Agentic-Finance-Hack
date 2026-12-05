@@ -75,6 +75,8 @@ def annotate(key: str, **fields) -> dict:
 def _save(record: dict) -> None:
     MAILBOX.mkdir(parents=True, exist_ok=True)
     (MAILBOX / f"{record['key']}.json").write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
+    from . import store
+    store.put_email(record)
 
 
 def _next_key() -> str:

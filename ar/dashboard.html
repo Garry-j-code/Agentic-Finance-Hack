@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AR Desk Live</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e4e2dc;
+    --good: #1f7a4d; --good-bg: #e6f3ec; --warn: #9a5b00; --warn-bg: #fbf0dc;
+    --bad: #b3261e; --bad-bg: #fbe7e5; --info: #36506b; --info-bg: #e9eff5; --accent: #2b4c7e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141413; --panel: #1e1e1c; --ink: #ecebe6; --muted: #a09e97; --line: #33322f;
+      --good: #6cc79a; --good-bg: #17301f; --warn: #e6b45c; --warn-bg: #352812;
+      --bad: #f08a80; --bad-bg: #3a1714; --info: #9db7d2; --info-bg: #1b2733; --accent: #8fb0e0;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 18px 24px 8px; flex-wrap: wrap; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); }
+  .live { margin-left: auto; color: var(--muted); font-size: 12px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--good); margin-right: 6px; }
+  .dot.off { background: var(--bad); }
+  main { padding: 8px 24px 32px; display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) 380px; }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } aside { order: -1; } .tiles { order: -2; } }
+  .tiles { grid-column: 1 / -1; display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .tile .n { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .tile .l { color: var(--muted); font-size: 12px; }
+  .tile.good .n { color: var(--good); } .tile.warn .n { color: var(--warn); } .tile.bad .n { color: var(--bad); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+  h2 { font-size: 14px; margin: 0 0 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  .mail { border-top: 1px solid var(--line); padding: 10px 0; }
+  .mail:first-of-type { border-top: 0; }
+  .mail summary { cursor: pointer; list-style: none; display: grid; grid-template-columns: 82px minmax(0, 1fr) auto; gap: 10px; align-items: baseline; }
+  .mail summary::-webkit-details-marker { display: none; }
+  .key { font-family: ui-monospace, Consolas, monospace; color: var(--muted); font-size: 12px; }
+  .subj { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .from { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pill { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+  .pill.resolved { color: var(--good); background: var(--good-bg); }
+  .pill.escalated { color: var(--warn); background: var(--warn-bg); }
+  .pill.blocked { color: var(--bad); background: var(--bad-bg); }
+  .pill.progress { color: var(--info); background: var(--info-bg); }
+  .pill.noise { color: var(--muted); background: var(--bg); }
+  ol.steps { list-style: none; margin: 10px 0 2px 92px; padding: 0; border-left: 2px solid var(--line); }
+  @media (max-width: 600px) { ol.steps { margin-left: 4px; } .mail summary { grid-template-columns: 1fr auto; } .key { display: none; } }
+  ol.steps li { position: relative; padding: 4px 0 8px 14px; }
+  ol.steps li::before { content: ""; position: absolute; left: -6px; top: 10px; width: 10px; height: 10px; border-radius: 50%; background: var(--info); }
+  ol.steps li.good::before { background: var(--good); } ol.steps li.warn::before { background: var(--warn); } ol.steps li.bad::before { background: var(--bad); }
+  .t { color: var(--muted); font-size: 11px; font-family: ui-monospace, Consolas, monospace; margin-right: 6px; }
+  .who { font-size: 11px; color: var(--accent); margin-right: 6px; text-transform: uppercase; letter-spacing: 0.04em; }
+  .verdict { font-size: 11px; font-weight: 700; margin-left: 6px; }
+  .verdict.allow { color: var(--good); } .verdict.escalate { color: var(--warn); } .verdict.block { color: var(--bad); }
+  .detail { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+  .body { white-space: pre-wrap; font-size: 12.5px; background: var(--bg); border-radius: 6px; padding: 8px 10px; margin-top: 6px; }
+  .q { border-top: 1px solid var(--line); padding: 10px 0; }
+  .q:first-of-type { border-top: 0; }
+  .q .head { display: flex; gap: 8px; align-items: baseline; }
+  .q .reason { font-size: 12.5px; margin-top: 4px; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 6px 4px; border-top: 1px solid var(--line); font-size: 12.5px; }
+  th { color: var(--muted); font-weight: 500; border-top: 0; }
+  td.num { text-align: right; }
+  .blocker { color: var(--warn); font-size: 11.5px; }
+  .empty { color: var(--muted); font-style: italic; }
+  .actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; align-items: center; }
+  .actions input { flex: 1 1 140px; min-width: 0; font: inherit; font-size: 12.5px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); }
+  button { font: inherit; font-size: 12.5px; font-weight: 600; padding: 5px 10px; border-radius: 6px; border: 1px solid var(--line); cursor: pointer; background: var(--panel); color: var(--ink); }
+  button.approve { background: var(--good); border-color: var(--good); color: var(--panel); }
+  button.reject { color: var(--bad); }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .what { font-size: 12px; color: var(--accent); margin-top: 4px; }
+  .msg { font-size: 12px; margin-top: 4px; }
+  .msg.err { color: var(--bad); }
+  .decided { color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); padding: 6px 0; }
+  details.past summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 10px; }
+  .pill.handled { color: var(--good); background: var(--good-bg); }
+  .err { color: var(--bad); }
+  aside { display: grid; gap: 16px; align-content: start; min-width: 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Northstar AR desk</h1>
+  <span class="sub">Agents read and propose. Code decides and acts.</span>
+  <span class="live"><span class="dot" id="dot"></span><span id="live">connecting…</span></span>
+</header>
+<main>
+  <div class="tiles" id="tiles"></div>
+  <section><h2>Customer emails</h2><div id="mails"></div></section>
+  <aside>
+    <section><h2>Waiting for a person</h2><div id="queue"></div></section>
+    <section><h2>Open invoices in ERPNext</h2><div id="invoices"></div></section>
+  </aside>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const money = (n) => Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const time = (ts) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const open = new Set();
+
+function tile(n, label, tone = "") { return `<div class="tile ${tone}"><div class="n">${n}</div><div class="l">${label}</div></div>`; }
+
+function renderTiles(s) {
+  $("tiles").innerHTML = [
+    tile(s.requests, "customer requests"),
+    tile(s.resolved, "resolved without a person", "good"),
+    tile(`${s.escalated - s.handled_by_person}`, `waiting for a person (${s.handled_by_person} handled)`, "warn"),
+    tile(s.blocked, "blocked as suspicious", "bad"),
+    tile(s.payments, `payments posted (${money(s.money)})`, "good"),
+    tile(s.replies, "replies sent"),
+    tile(s.median_seconds == null ? "–" : `${s.median_seconds}s`, "median email to outcome"),
+    tile(`${s.policy.allow}/${s.policy.escalate}/${s.policy.block}`, "policy: allow / escalate / block"),
+  ].join("");
+}
+
+function pill(t) {
+  if (t.label === "noise") return `<span class="pill noise">noise</span>`;
+  const cls = { resolved: "resolved", escalated: "escalated", blocked: "blocked", "handled by a person": "handled" }[t.status] || "progress";
+  return `<span class="pill ${cls}">${esc(t.status)}</span>`;
+}
+
+function renderMails(lines) {
+  if (!lines.length) { $("mails").innerHTML = `<p class="empty">No emails yet.</p>`; return; }
+  $("mails").innerHTML = lines.map((t) => `
+    <details class="mail" data-key="${esc(t.key)}" ${open.has(t.key) ? "open" : ""}>
+      <summary>
+        <span class="key">${esc(t.key)}</span>
+        <span><div class="subj">${esc(t.subject)}</div><div class="from">${esc(t.from_name || "")} &lt;${esc(t.from)}&gt; · ${time(t.start)} · ${t.seconds}s</div></span>
+        ${pill(t)}
+      </summary>
+      <ol class="steps">${t.steps.map((s) => `
+        <li class="${esc(s.tone)}">
+          <span class="t">${time(s.ts)}</span><span class="who">${esc(s.who)}</span>${esc(s.text)}${s.verdict ? `<span class="verdict ${esc(s.verdict)}">${esc(s.verdict.toUpperCase())}</span>` : ""}
+          ${s.detail ? `<div class="detail">${esc(s.detail)}</div>` : ""}
+          ${s.body ? `<div class="body">${esc(s.body)}</div>` : ""}
+        </li>`).join("")}
+      </ol>
+    </details>`).join("");
+  document.querySelectorAll("details.mail").forEach((d) => d.addEventListener("toggle", () => {
+    d.open ? open.add(d.dataset.key) : open.delete(d.dataset.key);
+  }));
+}
+
+const EXECUTABLE = new Set(["apply_payment", "send_email", "update_invoice"]);
+const drafts = {};          // note text per item, kept across refreshes
+let busy = null;            // item id being decided
+
+function describe(a) {
+  if (a.type === "apply_payment") return `Apply ${a.bank_txn_id}: ` + (a.allocations || []).map((x) => `${x.invoice} ${money(x.amount)}`).join(", ");
+  if (a.type === "send_email") return `Send email to ${a.to}: ${a.subject}`;
+  if (a.type === "update_invoice") return `Update ${a.invoice}: ` + Object.entries(a.fields || {}).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(", ");
+  return a.key ? `About ${a.key}` : "";
+}
+
+function renderQueue(items) {
+  if (busy || document.activeElement?.classList.contains("note")) return;  // don't redraw under the person's hands
+  const waiting = items.filter((q) => q.status === "open");
+  const decided = items.filter((q) => q.status !== "open").slice(0, 8);
+  const rows = waiting.map((q) => {
+    const a = q.action || {}, act = EXECUTABLE.has(a.type);
+    return `
+    <div class="q" data-id="${esc(q.id)}">
+      <div class="head"><span class="key">${esc(q.id)}</span><span class="pill escalated">${act ? "held by policy" : "agent escalation"}</span>
+        <span class="t" style="margin-left:auto">${time(q.ts)}</span></div>
+      <div class="what">${esc(describe(a))}</div>
+      ${(q.reasons || []).map((r) => `<div class="reason">${esc(r)}</div>`).join("")}
+      <div class="actions">
+        <input class="note" placeholder="Note (what you did or why)" value="${esc(drafts[q.id] || "")}" data-id="${esc(q.id)}">
+        <button class="approve" data-id="${esc(q.id)}" data-verdict="approve">${act ? "Approve & carry out" : "Mark handled"}</button>
+        <button class="reject" data-id="${esc(q.id)}" data-verdict="reject">${act ? "Reject" : "Dismiss"}</button>
+      </div>
+      <div class="msg" id="msg-${esc(q.id)}"></div>
+    </div>`;
+  }).join("");
+  const past = decided.length ? `<details class="past"><summary>Recently decided (${decided.length})</summary>${decided.map((q) => `
+    <div class="decided"><span class="key">${esc(q.id)}</span> ${esc(q.status)}: ${esc(q.outcome || "")}${q.note ? ` · “${esc(q.note)}”` : ""}</div>`).join("")}</details>` : "";
+  $("queue").innerHTML = (rows || `<p class="empty">Nothing waiting.</p>`) + past;
+  document.querySelectorAll("#queue input.note").forEach((i) => i.addEventListener("input", () => { drafts[i.dataset.id] = i.value; }));
+  document.querySelectorAll("#queue button[data-verdict]").forEach((b) => b.addEventListener("click", () => decide(b.dataset.id, b.dataset.verdict)));
+}
+
+async function decide(id, verdict) {
+  busy = id;
+  document.querySelectorAll(`#queue button[data-id="${CSS.escape(id)}"]`).forEach((b) => (b.disabled = true));
+  const msg = $(`msg-${id}`);
+  msg.className = "msg"; msg.textContent = verdict === "approve" ? "Working…" : "Saving…";
+  try {
+    const r = await fetch("/api/decide", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-AR-Dashboard": "1" },
+      body: JSON.stringify({ id, verdict, note: drafts[id] || "" }),
+    });
+    const out = await r.json();
+    if (!out.ok) throw new Error(out.error);
+    delete drafts[id];
+    busy = null;
+    refresh();
+  } catch (e) {
+    msg.className = "msg err"; msg.textContent = e.message;
+    document.querySelectorAll(`#queue button[data-id="${CSS.escape(id)}"]`).forEach((b) => (b.disabled = false));
+    busy = null;
+  }
+}
+
+function renderInvoices(rows, err) {
+  if (err) { $("invoices").innerHTML = `<p class="err">ERPNext: ${esc(err)}</p>`; return; }
+  if (!rows.length) { $("invoices").innerHTML = `<p class="empty">No open invoices.</p>`; return; }
+  $("invoices").innerHTML = `<table><tr><th>Invoice</th><th>Customer</th><th class="num">Outstanding</th></tr>${rows.map((r) => `
+    <tr><td>${esc(r.id)}</td><td>${esc(r.customer)}${r.blocker ? `<div class="blocker">${esc(r.blocker)}</div>` : ""}</td>
+    <td class="num">${money(r.outstanding)}</td></tr>`).join("")}</table>`;
+}
+
+async function refresh() {
+  try {
+    const r = await fetch("/api/state", { cache: "no-store" });
+    const s = await r.json();
+    if (s.error) throw new Error(s.error);
+    renderTiles(s.scorecard); renderMails(s.timelines); renderQueue(s.queue); renderInvoices(s.invoices, s.erp_error);
+    $("dot").className = "dot"; $("live").textContent = `live · updated ${time(s.now)}`;
+  } catch (e) {
+    $("dot").className = "dot off"; $("live").textContent = `not updating: ${e.message}`;
+  }
+}
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

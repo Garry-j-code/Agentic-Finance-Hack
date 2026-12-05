@@ -103,9 +103,10 @@ class Erp:
         filters = [["docstatus", "=", 1], ["outstanding_amount", ">", 0]]
         if customer:
             filters.append(["customer", "=", customer])
-        rows = self.list("Sales Invoice", filters, ["name", "customer", "grand_total", "outstanding_amount", "status", "due_date", "po_no"], limit=500, order_by="name asc")
+        rows = self.list("Sales Invoice", filters, ["name", "customer", "grand_total", "outstanding_amount", "status", "due_date", "po_no", "ar_blocker"],
+                         limit=500, order_by="name asc")
         return [{"id": r["name"], "customer": r["customer"], "amount": r["grand_total"], "outstanding": r["outstanding_amount"],
-                 "status": r["status"], "due_date": r["due_date"], "po": r.get("po_no") or ""} for r in rows]
+                 "status": r["status"], "due_date": r["due_date"], "po": r.get("po_no") or "", "blocker": r.get("ar_blocker") or ""} for r in rows]
 
     def customers(self) -> list[dict]:
         rows = self.list("Customer", fields=["name", "ar_payer_aliases"], limit=500)

@@ -1,0 +1,2 @@
+# Everything else in ar/ uses only the Python standard library.
+pymongo>=4.10
