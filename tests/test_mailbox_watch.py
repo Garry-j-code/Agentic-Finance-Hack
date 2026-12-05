@@ -143,6 +143,15 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(box.idle_calls, [])
         self.assertEqual(self.sleeps, [15, 15])
 
+    def test_default_renewal_bounds_the_wait_for_late_idle_notices(self):
+        """Gmail's IDLE notice can be late or missing; the catch-up check at each renewal must come within ~2 minutes."""
+        self.assertLessEqual(mailbox.IDLE_RENEW_SECONDS, 120)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("AR_MAIL_IDLE_RENEW_SECONDS", None)
+            box = FakeBox()
+            self.run_watch(box, 2)
+        self.assertEqual(box.idle_calls, [mailbox.IDLE_RENEW_SECONDS] * 2)
+
     def test_mail_already_marked_read_is_still_picked_up_once(self):
         """New mail is recognised by Message-ID, not the unread flag (a second watcher or a browser marks mail read)."""
         harbor = RAW.replace(b"<m1@summit.example>", b"<m2@harbor.example>").replace(b"W-9 please", b"Re: INV-1046")

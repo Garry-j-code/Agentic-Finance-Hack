@@ -33,6 +33,9 @@ MAX_WAKE_TRIES = 5
 WAKE_RETRY_SECONDS = 30
 NET_TIMEOUT = 30  # seconds; without it a half-closed Gmail connection can hang the watcher (lifted while idling)
 LOOKBACK_DAYS = 2  # how far back each check looks for mail not saved yet
+# How often the IDLE wait is renewed, with a catch-up check each time. Gmail's new-mail notice over IDLE
+# arrived ~24 s late in tests and sometimes not for minutes, so the catch-up check bounds the delay.
+IDLE_RENEW_SECONDS = 60
 KEY = re.compile(r"^MAIL-\d{4,}$")
 ADDRESS = re.compile(r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$")
 
@@ -260,7 +263,7 @@ def watch(poll: bool = False, *, connect=None, sleep=time.sleep, max_cycles: int
     otherwise, or with poll=True, checks every AR_MAIL_POLL_SECONDS. `connect`, `sleep` and `max_cycles` are test hooks."""
     _require_wake_config()
     connect = connect or _imap
-    renew = int(config.get("AR_MAIL_IDLE_RENEW_SECONDS", "1500"))
+    renew = int(config.get("AR_MAIL_IDLE_RENEW_SECONDS", str(IDLE_RENEW_SECONDS)))
     interval = int(config.get("AR_MAIL_POLL_SECONDS", "15"))
     use_idle = not poll and hasattr(imaplib.IMAP4, "idle")
     mode = f"waiting for new mail (IDLE, renewed every {renew}s)" if use_idle else f"checking every {interval}s"

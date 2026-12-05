@@ -175,10 +175,11 @@ MD_WEBHOOK_SECRET=<the webhook's secret>
 
 Without the UI: write a request file into `<hive>/agents/god/connections/requests/`, for example `{"id":"r1","op":"webhook.edit","webhookId":"wh-…","webhook":{"to":"<AR Triage's agent id>","mode":"allow-all"}}`; `"op":"webhook.rotateSecret"` returns a new secret in `connections/results/`. Agent ids are in `<hive>/registry.json`.
 
-**f. Start the mail watcher:** `python -m ar.mailbox watch`. It waits on IMAP IDLE, so Gmail tells it the moment an email arrives (a few seconds). It saves each new email to `data/mailbox/`, marks it read, and wakes AR Triage. Leave it running.
+**f. Start the mail watcher:** `python -m ar.mailbox watch`. It waits on IMAP IDLE, so Gmail tells it when an email arrives. It saves each new email to `data/mailbox/`, marks it read, and wakes AR Triage. Leave it running.
 
+- Gmail's IDLE notice is not instant: about 24 seconds in tests, and sometimes it does not come for minutes. So the wait renews every `AR_MAIL_IDLE_RENEW_SECONDS` (default 60) with a catch-up check each time: a new email waits at most about a minute.
+- New mail is recognised by its Message-ID (over the last 2 days), not by Gmail's unread flag, so mail opened in a browser is still picked up, and nothing is handled twice.
 - Run only one watcher per inbox. Two watchers race, and one takes the other's mail.
-- The wait renews every `AR_MAIL_IDLE_RENEW_SECONDS` (default 1500), with a catch-up check each time, so nothing is missed.
 - IDLE needs Python 3.14 or newer. On older Python, or with `--poll`, it checks every `AR_MAIL_POLL_SECONDS` instead.
 - If the webhook is down, the email is still saved and the wake-up is retried up to 5 times.
 - It refuses to start if `AR_WEBHOOK_URL` or `MD_WEBHOOK_SECRET` is empty.
