@@ -143,6 +143,45 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(box.idle_calls, [])
         self.assertEqual(self.sleeps, [15, 15])
 
+    def test_mail_already_marked_read_is_still_picked_up_once(self):
+        """New mail is recognised by Message-ID, not the unread flag (a second watcher or a browser marks mail read)."""
+        harbor = RAW.replace(b"<m1@summit.example>", b"<m2@harbor.example>").replace(b"W-9 please", b"Re: INV-1046")
+        own = RAW.replace(b"Dana <dana@summit.example>", b"Desk <northstar.demo54@gmail.com>").replace(b"<m1@", b"<m3@")
+
+        class ReadBox(FakeBox):
+            def store(self, num, op, flag):  # Gmail keeps read mail in the inbox; SINCE still finds it
+                self.seen.append(int(num))
+                return "OK", []
+
+        box = ReadBox(unread=[(1, RAW), (2, harbor), (3, own)])
+        with mock.patch.object(mailbox, "_wake_triage", return_value={"taskId": "webhook-1"}) as wake:
+            self.assertEqual(mailbox.poll_once(box), 2)   # Summit and Harbor; our own sent copy is skipped
+            self.assertEqual(mailbox.poll_once(box), 0)   # nothing is handled twice
+        self.assertEqual(wake.call_count, 2)
+        self.assertEqual(box.seen, [1, 2])
+
+    def test_idle_lifts_the_connection_timeout_and_restores_it(self):
+        class Sock:
+            timeout = mailbox.NET_TIMEOUT
+            seen_during_idle = "unset"
+            def gettimeout(self): return self.timeout
+            def settimeout(self, t): self.timeout = t
+
+        sock = Sock()
+        box = FakeBox(idle_script=[[("EXISTS", [b"1"])]])
+        box.sock = sock
+        real_idle = box.idle
+
+        @contextmanager
+        def idle(duration):
+            sock.seen_during_idle = sock.timeout
+            with real_idle(duration) as it:
+                yield it
+        box.idle = idle
+        self.assertTrue(mailbox._wait_for_new_mail(box, 1500))
+        self.assertIsNone(sock.seen_during_idle)            # no 30 s timeout while waiting quietly
+        self.assertEqual(sock.timeout, mailbox.NET_TIMEOUT)  # back afterwards
+
 
 if __name__ == "__main__":
     unittest.main()
