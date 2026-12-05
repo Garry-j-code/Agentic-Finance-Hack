@@ -16,10 +16,11 @@ Gmail inbox ──► mail watcher ──► triage agent ──► resolver age
 
 | Piece | State |
 | --- | --- |
-| Policy gate, MCP tool server, mailbox, ERPNext client, closure | Built and tested (35 offline tests) |
+| Policy gate, MCP tool server, mailbox, ERPNext client, closure | Built and tested (42 offline tests) |
 | ERPNext with demo data | Set up by script |
-| Triage and resolver agents in Munder Difflin | Next |
-| End-to-end run with a real email | Next |
+| AR Triage and AR Resolver agents in Munder Difflin | Running, locked down to our tools |
+| End-to-end runs with real email | Passed: true "already paid" claim (payment posted in ERPNext, receipt confirmed); false claim (no confirmation, asked for a trace number, thread kept) |
+| Other demo cases (split wire, short pay, attack email) | Not yet run end to end |
 
 The `spike/` folder holds an earlier test of whether Munder Difflin can run a locked-down agent safely (it can, with conditions). Its results are in [spike/RUNBOOK.md](spike/RUNBOOK.md).
 
@@ -36,6 +37,7 @@ The `spike/` folder holds an earlier test of whether Munder Difflin can run a lo
 | `ar/seed.py` | Loads the demo customers, contacts and invoices into ERPNext. |
 | `data/invoices.json`, `data/bank_feed.csv` | Synthetic demo invoices (INV-1042 to INV-1050) and money received (BT-001 to BT-006). |
 | `data/customers.example.json` | Format for `data/customers.local.json` (the real addresses that play the customers; gitignored). |
+| `agents/triage/`, `agents/resolver/` | Each agent's project folder: instructions (`CLAUDE.md`), MCP config (`.mcp.json`), locked-down launch command (`launch-command.txt`) and hire manifest (`hire.json`). |
 | `tests/` | Offline tests for the policy and the tool server (fake ERPNext, no real email). |
 | `spike/` | The Munder Difflin spike. |
 
@@ -46,7 +48,7 @@ The `spike/` folder holds an earlier test of whether Munder Difflin can run a lo
 - **Python 3.10 or later.** The `ar` package uses only the standard library; nothing to `pip install`.
 - **Docker Desktop**, for ERPNext. It needs about 8 GB of disk for images and 8 GB of RAM to spare.
 - **Git.**
-- **For the agents (next step of the build):** Node 20 to 24, Claude Code **2.1.316** and Munder Difflin. See [spike/RUNBOOK.md](spike/RUNBOOK.md) and the spike section below.
+- **For the agents:** Node 20 to 24, Claude Code **2.1.316** (exactly; see step 7) and Munder Difflin (see "Building Munder Difflin on Windows" below).
 
 **Windows: getting Docker to start.** Docker Desktop runs on WSL 2, which needs two Windows features. If Docker says "Virtual Machine Platform" is required, run this in an administrator terminal:
 
@@ -129,9 +131,60 @@ python -m ar.mailbox check
 
 The tests run offline (no Gmail, no ERPNext). The mailbox check logs in only.
 
-### 7. Agents (next)
+### 7. Agents
 
-The triage and resolver agents will run in Munder Difflin with the locked-down launch command proven in the spike: no built-in tools, only our MCP server (`python -m ar.mcp_server --role triage` or `--role resolver`). The mail watcher (`python -m ar.mailbox watch`) wakes triage through a Munder Difflin webhook, configured with `AR_WEBHOOK_URL` and `MD_WEBHOOK_SECRET` in `.env`. Instructions will be added here when the agents are built; until then, the spike section below shows how Munder Difflin is set up.
+Two agents run in Munder Difflin. Each is a Claude Code session started with no built-in tools at all: its only tools come from our MCP server, for its role.
+
+| Agent | Job | Takes work from |
+| --- | --- | --- |
+| **AR Triage** | Reads each new email, checks the invoices it names, labels it (payment claim, document request, dispute, other, noise, suspicious), routes genuine requests to AR Resolver and escalates suspicious ones | The mail watcher's webhook only |
+| **AR Resolver** | Finds the facts in ERPNext and the bank feed, then proposes one action at a time: apply a payment, set an invoice's blocker, reply to the customer, or escalate | AR Triage only |
+
+Neither agent can message Munder Difflin's orchestrator (Michael), and both treat messages from anyone other than their source as information, not orders. In the first live run Michael, who is not locked down, ordered the resolver to treat a verified payment as fraud, and it obeyed; this rule stops that.
+
+**a. Pin Claude Code.** Munder Difflin types messages into each agent's terminal and finds the input box by reading the screen; Claude Code 2.1.337 draws it differently, so messages stall. Install 2.1.316 and stop it updating itself:
+
+```
+npm install -g @anthropic-ai/claude-code@2.1.316
+setx DISABLE_AUTOUPDATER 1          (macOS/Linux: add export DISABLE_AUTOUPDATER=1 to your shell profile)
+```
+
+Open a new terminal afterwards. `DISABLE_AUTOUPDATER` stops your own Claude Code updating too. Check `claude --version` before each session.
+
+**b. Start Munder Difflin** from its folder, in a new terminal: `npm run dev`. Then in **Settings** (gear icon): turn **auto mode off** (Autonomy and Budgets) and the **default MCP servers off**. With auto mode on, Claude Code asks you to accept bypass mode in the agent's terminal after every restart, and the agent waits until you do.
+
+**c. Hire the two agents.** Use the hire / import option with `agents/triage/hire.json`, then `agents/resolver/hire.json`. For each:
+- In the **Workspace** section set **Project** to the full path of `agents/triage` or `agents/resolver` in your clone.
+- Pick plain **Sonnet**, not the 1M-context version (it needs usage credits on Pro plans).
+- Keep the names exactly `AR Triage` and `AR Resolver`: routing finds the resolver by name, and the policy only allows routing to `AR Resolver`.
+
+**d. Lock them down.** Click **Michael** to open the Command Center, go to the **Floor** tab, replace each agent's **command line** with the one line in its folder's `launch-command.txt`, and click **restart**. If the terminal asks to accept bypass mode, accept it once. The launch command:
+- `--tools=` removes every built-in tool (no shell, files, web or subagents).
+- `--strict-mcp-config --mcp-config=.mcp.json` loads only our MCP server, so your claude.ai connectors (Gmail, Drive, Slack) and the app's own MCP servers do not load.
+- `--allowedTools` lists that role's tools; `--disallowedTools` blocks the app's built-in `munder-*` servers as a backstop.
+- `--setting-sources=project` ignores your personal settings but still reads the agent's `CLAUDE.md`. An empty value would skip `CLAUDE.md` too.
+
+`launch-command.txt` is generated from the role's tool list in `ar/mcp_server.py`; regenerate it if you change the roles. To confirm, ask the agent in its terminal what its role is (it should answer from its `CLAUDE.md`) and run `/mcp` (only `ar-tools`). Each tool server logs a `tool_server_started` line with its tools to `logs/events.jsonl`.
+
+**e. The triage webhook.** In **Settings → Integrations → Apps and services → Add a webhook**: type **Blank (any tool)**, name `AR Inbound Email`, default schema, authentication **Secret in a header**, agent **AR Triage**. New webhooks start in **strict** mode, which holds every message; set **Mode** to **allow all** in Michael's Command Center → **Triggers** (expand the webhook). Then in `.env`:
+
+```
+AR_WEBHOOK_URL=http://127.0.0.1:3849/<webhook id>
+MD_WEBHOOK_SECRET=<the webhook's secret>
+```
+
+Without the UI: write a request file into `<hive>/agents/god/connections/requests/`, for example `{"id":"r1","op":"webhook.edit","webhookId":"wh-…","webhook":{"to":"<AR Triage's agent id>","mode":"allow-all"}}`; `"op":"webhook.rotateSecret"` returns a new secret in `connections/results/`. Agent ids are in `<hive>/registry.json`.
+
+**f. Start the mail watcher:** `python -m ar.mailbox watch`. It checks the AR inbox every 15 seconds, saves each new email to `data/mailbox/`, marks it read, and wakes AR Triage. Leave it running.
+
+**g. Send a test email** from a customer contact address (step 5) to the AR desk:
+
+| Email | Expected |
+| --- | --- |
+| "We paid INV-1042 last week, please stop sending reminders" | Triage routes it; the resolver finds BT-001, the policy allows the payment, closure posts it in ERPNext, and a reply confirms receipt |
+| "We paid INV-1050 on Monday, please confirm" | No matching money: no confirmation; the reply asks for date, amount and a trace number; INV-1050 gets a blocker |
+
+Replies are threaded under the customer's email: they always use "Re: " plus the original subject, because Gmail threads only on a matching subject. Follow each step in `logs/events.jsonl`: `mail_received`, `email_classified`, `routed`, `policy_decision`, `payment_posted`, `mail_sent`, `card_closed`. Escalations land in `logs/human_queue.jsonl`.
 
 ## Tools by agent role
 
@@ -144,7 +197,8 @@ The triage and resolver agents will run in Munder Difflin with the locked-down l
 | `propose_payment` | no | yes | yes: posts, escalates or blocks |
 | `update_invoice` | no | yes | yes |
 | `send_email` | no | yes | yes: sends, escalates or blocks |
-| `escalate_to_human`, `close_card`, `report_done` | yes | yes | no |
+| `route_to_agent` | yes | no | yes: only to agents on `ROUTABLE_AGENTS` |
+| `escalate_to_human`, `close_card` | yes | yes | no |
 
 ## Policy rules
 
@@ -154,6 +208,7 @@ The triage and resolver agents will run in Munder Difflin with the locked-down l
 | `apply_payment` | The bank transaction exists and isn't already applied; allocations are explicit; invoices are open and not over-allocated; one customer; known payer; totals reconcile; short pays are escalated |
 | `update_invoice` | Only `blocker` and `reminders_paused` on an existing invoice |
 | `change_bank_details` | Always escalated |
+| `route_email` | Only to agents on `ROUTABLE_AGENTS` (`AR Resolver`), never to itself, and only emails already classified |
 | anything else | Blocked |
 
 ## Troubleshooting
@@ -166,13 +221,19 @@ The triage and resolver agents will run in Munder Difflin with the locked-down l
 | ERPNext login asks for an email | Type `Administrator` |
 | `python -m ar.mailbox check` fails to log in | Use the app password (no spaces), not the Gmail password; 2-Step Verification must be on |
 | A script says a setting "is not set" | Fill that line in `.env` (see `.env.example`) |
+| An agent never starts after a restart; no `tool_server_started` in `logs/events.jsonl` | Its terminal is waiting for you to accept bypass mode. Accept it, and turn auto mode off |
+| Emails sit in an agent's queue for minutes | Check `claude --version` is 2.1.316. The first email after an agent restart can take up to 3 minutes; later ones take seconds |
+| An agent ignores its instructions | It was started with `--setting-sources=` (empty). Use the line in its `launch-command.txt`, which has `--setting-sources=project` |
+| An agent's code change has no effect | Each agent's tool server loads the code when the agent starts. Restart the agent |
+| `API Error: Usage credits required for 1M context` | The agent is on the 1M-context Sonnet. Pick plain Sonnet |
+| Replies start a new Gmail thread | Check the reply's subject in `logs/events.jsonl` matches the customer's ("Re: " plus their subject) |
 
 ## The spike: Munder Difflin
 
 Before building the real agents, we tested whether [Munder Difflin](https://github.com/HarnessMD/munder-difflin) can run a non-coding, event-driven agent safely. It passed with conditions:
 
 - Claude Code pinned at **2.1.316**. With 2.1.337 the app can't find Claude's input box, so messages stall in its queue.
-- The agent launched with flags that allow only our MCP server's tools (`--tools=`, `--strict-mcp-config`, `--allowedTools`, `--setting-sources=`). See `spike/locked-command.txt`.
+- The agent launched with flags that allow only our MCP server's tools (`--tools=`, `--strict-mcp-config`, `--allowedTools`, `--setting-sources=`). See `spike/locked-command.txt`. Later testing showed the empty `--setting-sources=` also stops the agent reading its `CLAUDE.md`; the real agents use `--setting-sources=project`.
 - Auto mode off in Munder Difflin, otherwise Claude Code asks to accept bypass mode on every restart.
 - The first event after an agent restart can take up to 3 minutes; later ones take about 2 seconds.
 

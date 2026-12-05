@@ -139,12 +139,48 @@ class ToolServer(unittest.TestCase):
             self.call("send_email", to="ap@summit.example", subject="Re", body="We have received your payment.", reply_to_key="MAIL-0001", reason="x")
         sent.assert_called_once()
 
-    def test_close_card_and_report(self):
+    def test_route_to_agent_sends_a_hive_message(self):
+        (self.tmp / "hive" / "registry.json").write_text(json.dumps({"agents": {
+            "ar-resolver-x1": {"name": "AR Resolver"}, "ar-resolver-old": {"name": "AR Resolver", "archived": True},
+            "god": {"name": "Michael"}}}), encoding="utf-8")
+        with self.assertRaises(mcp_server.ToolError):
+            self.call("route_to_agent", key="MAIL-0001", agent="AR Resolver")  # not classified yet
+        self.call("classify_email", key="MAIL-0001", label="document_request", summary="needs W-9", invoices=["INV-1042"])
+        with self.assertRaises(mcp_server.ToolError):
+            self.call("route_to_agent", key="MAIL-0001", agent="Michael")  # not an approved target
+        out = self.call("route_to_agent", key="MAIL-0001", agent="AR Resolver", card_id="HAG-1")
+        self.assertIn("routed to AR Resolver", out)
+        sent = [json.loads(p.read_text()) for p in (self.tmp / "hive" / "agents" / "a1" / "outbox").glob("*.json")]
+        self.assertEqual(len(sent), 1)
+        self.assertEqual((sent[0]["to"], sent[0]["act"], sent[0]["work"]), ("ar-resolver-x1", "request", "HAG-1"))
+        self.assertIn("INV-1042", sent[0]["body"])
+        self.assertNotIn("We can't pay", sent[0]["body"])  # the raw customer text is not forwarded
+        self.assertEqual(mailbox.load("MAIL-0001")["routed_to"], "AR Resolver")
+
+    def test_reply_keeps_the_thread(self):
+        sent = {}
+        class FakeSMTP:
+            def __init__(self, *a, **k): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def login(self, *a): pass
+            def send_message(self, msg): sent["msg"] = msg
+        with mock.patch.object(mailbox.smtplib, "SMTP_SSL", FakeSMTP), \
+             mock.patch.dict("os.environ", {"AR_MAIL_ADDRESS": "desk@example.com", "AR_MAIL_APP_PASSWORD": "x"}):
+            mailbox.send_email("ap@summit.example", "Your W-9 (tidied subject)", "Attached is our W-9.", reply_to_key="MAIL-0001")
+        self.assertEqual(sent["msg"]["Subject"], "Re: W-9 needed for INV-1042")  # thread's subject, not the caller's
+        self.assertEqual(sent["msg"]["In-Reply-To"], "<m1@summit.example>")
+        self.assertEqual(sent["msg"].get_content().strip(), "Attached is our W-9.")
+
+    def test_close_card(self):
         self.call("close_card", card_id="HAG-1", status="done", result="Sent W-9")
         card = json.loads((self.tmp / "hive" / "tasks.json").read_text())["tasks"][0]
         self.assertEqual((card["status"], card["result"]), ("done", "Sent W-9"))
-        self.call("report_done", card_id="HAG-1", subject="INV-1042: sent W-9", body="Sent.")
-        self.assertEqual(len(list((self.tmp / "hive" / "agents" / "a1" / "outbox").glob("*.json"))), 1)
+
+    def test_no_role_can_message_the_orchestrator(self):
+        self.assertNotIn("report_done", mcp_server.TOOLS)
+        for tools in mcp_server.ROLES.values():
+            self.assertTrue(set(tools) <= set(mcp_server.TOOLS))
 
 
 if __name__ == "__main__":
