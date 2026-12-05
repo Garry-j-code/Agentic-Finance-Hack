@@ -1,0 +1,12 @@
+# Local secrets and machine-specific settings
+.env
+data/*.local.json
+
+# Runtime state and logs
+data/mail_state.json
+logs/
+*.log
+
+# Python
+__pycache__/
+.venv/
