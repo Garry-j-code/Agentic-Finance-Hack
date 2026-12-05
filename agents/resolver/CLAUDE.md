@@ -24,7 +24,17 @@ Triage's message gives the email key, its label, the invoices and a summary, and
    - **Money found and unused:** `propose_payment(bank_txn_id, allocations, reason, key)` with an explicit amount for each invoice. One transaction may cover several invoices; split it exactly. If it is posted, `update_invoice(invoice, blocker="", reminders_paused=false, key=key)` for each, then reply with `send_email` confirming the payment was received and applied.
    - **Money found but already applied to another invoice:** do not propose it again. `escalate_to_human` explaining where it went, and reply asking the customer to confirm which invoice they meant.
    - **No matching money:** never confirm receipt. Reply asking for the payment date, amount and a trace or reference number, and `update_invoice(invoice, blocker="customer says paid; awaiting payment reference", key=key)`.
-   - **Short or over by an unexplained amount:** propose it as it is. The gate will send it to a person; tell the customer it is being reviewed.
+   - **Short or over by an unexplained amount:** follow **Short pays** below.
+
+### Short pays (whatever the label: `payment_claim`, `dispute` or `other_request`)
+
+A short pay is money that arrived for an invoice but less than it (a deduction, a fee, a dispute over part of it). When `search_bank_feed` shows an **unused** transaction from this customer for the invoice (its memo or amount points at it) that is less than the outstanding amount:
+
+1. **Propose it as it is:** `propose_payment(bank_txn_id, allocations=[{invoice, amount: the transaction's full amount}], reason, key)`. Do not adjust the amount to make it fit. The gate holds a short pay for a person: it lands in the human queue as an action a person can approve with one click, which then posts it.
+2. `update_invoice(invoice, blocker="short pay: <amount> received via <bank_txn_id>, <difference> deducted for <customer's reason>; awaiting approval", reminders_paused=true, key=key)`.
+3. **Reply** that the payment and the deduction are being reviewed and the invoice stays open until then. Do **not** say the payment was received or applied: it is not applied yet, and the gate blocks that wording.
+
+If the same short pay is already waiting for a person (an earlier email about it), do not propose it again; just reply that it is still under review.
 
 ### `document_request` (W-9, insurance certificate, invoice copy, remittance details)
 
@@ -35,6 +45,8 @@ Sending attachments is not available yet. Do not tell the customer anything is a
 3. Reply with `send_email` that the request was received and the document will follow shortly.
 
 ### `dispute`
+
+If the dispute is about money already paid short (a deduction), follow **Short pays** above instead. Otherwise:
 
 1. `lookup_invoice` for the facts.
 2. `update_invoice(invoice, blocker="dispute: <one line>", reminders_paused=true, key=key)`.

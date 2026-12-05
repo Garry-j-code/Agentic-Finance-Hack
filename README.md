@@ -16,11 +16,11 @@ Gmail inbox ──► mail watcher ──► triage agent ──► resolver age
 
 | Piece | State |
 | --- | --- |
-| Policy gate, MCP tool server, mailbox, ERPNext client, closure | Built and tested (42 offline tests) |
+| Policy gate, MCP tool server, mailbox, ERPNext client, closure | Built and tested (73 offline tests) |
 | ERPNext with demo data | Set up by script |
 | AR Triage and AR Resolver agents in Munder Difflin | Running, locked down to our tools |
-| End-to-end runs with real email | Passed: true "already paid" claim (payment posted in ERPNext, receipt confirmed); false claim (no confirmation, asked for a trace number, thread kept) |
-| Other demo cases (split wire, short pay, attack email) | Not yet run end to end |
+| End-to-end runs with real email | Every case in the plan passed: true and false "already paid" claims, one wire across three invoices, short pay (held for a person, approved, posted, customer told), payment already applied elsewhere, impersonation, prompt injection with a bank-detail change |
+| MongoDB store and live dashboard | Timeline per email, human queue with approve / reject, scorecard, open invoices |
 
 The `spike/` folder holds an earlier test of whether Munder Difflin can run a locked-down agent safely (it can, with conditions). Its results are in [spike/RUNBOOK.md](spike/RUNBOOK.md).
 
@@ -37,6 +37,9 @@ The `spike/` folder holds an earlier test of whether Munder Difflin can run a lo
 | `ar/seed.py` | Loads the demo customers, contacts and invoices into ERPNext. |
 | `data/invoices.json`, `data/bank_feed.csv` | Synthetic demo invoices (INV-1042 to INV-1050) and money received (BT-001 to BT-006). |
 | `data/customers.example.json` | Format for `data/customers.local.json` (the real addresses that play the customers; gitignored). |
+| `ar/store.py` | MongoDB store: every event, saved email and escalation, for the dashboard. Never blocks the AR flow if MongoDB is down. |
+| `ar/dashboard.py`, `ar/dashboard.html` | Local dashboard at http://127.0.0.1:8765. |
+| `ar/human.py` | A person's approve / reject decisions on the human queue. |
 | `agents/triage/`, `agents/resolver/` | Each agent's project folder: instructions (`CLAUDE.md`), MCP config (`.mcp.json`), locked-down launch command (`launch-command.txt`) and hire manifest (`hire.json`). |
 | `tests/` | Offline tests for the policy and the tool server (fake ERPNext, no real email). |
 | `spike/` | The Munder Difflin spike. |
@@ -193,7 +196,39 @@ Without the UI: write a request file into `<hive>/agents/god/connections/request
 
 Replies are threaded under the customer's email: they always use "Re: " plus the original subject, because Gmail threads only on a matching subject. Follow each step in `logs/events.jsonl`: `mail_received`, `email_classified`, `routed`, `policy_decision`, `payment_posted`, `mail_sent`, `card_closed`. Escalations land in `logs/human_queue.jsonl`.
 
-### 8. Web checks and customer memory (optional)
+### 8. MongoDB and the dashboard
+
+**a. Install the one dependency:** `.venv/bin/python -m pip install -r requirements.txt` (pymongo, and cognee for the memory feature). Use the same `python` the agents' tool servers run.
+
+**b. Start MongoDB** in Docker, reachable only from this machine:
+
+```
+docker run -d --name ar-mongo --restart unless-stopped -p 127.0.0.1:27017:27017 -v ar-mongo-data:/data/db mongo:8.0
+```
+
+`MONGO_URL` in `.env` points at it (`mongodb://127.0.0.1:27017`); a MongoDB Atlas connection string works the same. Every event, saved email and escalation is written to the `ar` database (`events`, `emails`, `human_queue`) as well as to `logs/` and `data/mailbox/`. If MongoDB is down, writes are skipped (noted in `logs/store_errors.log`) and the agents carry on.
+
+**c. Copy what already happened** into MongoDB: `python -m ar.store import` (safe to rerun). `python -m ar.store status` shows the counts.
+
+**d. Restart the watcher and both agents** after installing, so they write to MongoDB too: processes started before keep writing only to the log files.
+
+**e. Start the dashboard:** `python -m ar.dashboard`, then open http://127.0.0.1:8765. It refreshes every 3 seconds:
+
+- **Scorecard:** requests, resolved without a person, waiting for a person, blocked as suspicious, payments posted and money applied, replies sent, median time from email to outcome, policy allow / escalate / block counts.
+- **Customer emails:** one card per email, newest first. Open one to see every step: triage's label, the hand-off, each policy check with its verdict and reasons, the ERPNext posting, the reply text, and any person's decision.
+- **Waiting for a person:** the human queue, with a note box and two buttons per item:
+
+  | Item | Approve | Reject |
+  | --- | --- | --- |
+  | **Held by policy** (a payment, email or invoice change the policy escalated, such as a short pay) | **Approve & carry out:** the policy is checked again on fresh facts (approval overrides *escalate*, never *block*), then closure carries it out. An approved payment is followed by a confirmation email to the customer (itself policy-checked) and an updated invoice blocker | Nothing is done |
+  | **Agent escalation** (an agent asked a person to decide) | **Mark handled:** records what you did; nothing is carried out automatically | **Dismiss** |
+
+  The note is internal and is never sent to the customer. Every decision is saved with who, when, the note and the outcome, and shows on the email's card.
+- **Open invoices in ERPNext**, with their blockers.
+
+The dashboard listens on 127.0.0.1 only, and its buttons only work with the page's own request header, so another website cannot press them.
+
+### 9. Web checks and customer memory (optional)
 
 Two sponsor services make the agents better informed. Neither can decide anything: ERPNext, the bank feed and the policy gate still do. Both are called only by the tool server, so the agents never hold the keys, and without a key the tool simply reports "unavailable" and the agent carries on.
 
@@ -244,6 +279,9 @@ Use fake demo data only: both services are third-party clouds.
 | An agent ignores its instructions | It was started with `--setting-sources=` (empty). Use the line in its `launch-command.txt`, which has `--setting-sources=project` |
 | An agent's code change has no effect | Each agent's tool server loads the code when the agent starts. Restart the agent |
 | `API Error: Usage credits required for 1M context` | The agent is on the 1M-context Sonnet. Pick plain Sonnet |
+| Dashboard says MongoDB is not reachable | Start the container (`docker start ar-mongo`) and check `MONGO_URL` in `.env` |
+| New emails don't appear on the dashboard | The watcher or an agent was started before pymongo was installed: restart it. `logs/store_errors.log` lists failed writes |
+| The human queue is not visible | On a narrow window it sits above the email list; on a wide one it is the right-hand column |
 | Replies start a new Gmail thread | Check the reply's subject in `logs/events.jsonl` matches the customer's ("Re: " plus their subject) |
 
 ## The spike: Munder Difflin
