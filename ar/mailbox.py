@@ -193,12 +193,6 @@ def reply_subject(original: dict) -> str:
     return subject if re.match(r"(?i)^re\s*:", subject) else f"Re: {subject}"
 
 
-def quote_original(original: dict) -> str:
-    """The original email quoted under a reply, the way email programs do."""
-    who = f"{original.get('from_name') or ''} <{original.get('from', '')}>".strip()
-    quoted = "\n".join(f"> {line}" if line else ">" for line in (original.get("body") or "").splitlines())
-    return f"\n\nOn {original.get('date') or 'an earlier date'}, {who} wrote:\n{quoted}"
-
 
 def send_email(to: str, subject: str, body: str, reply_to_key: str | None = None) -> dict:
     """Send one email. Only the MCP server calls this, and only after ar.policy allowed the send.
@@ -219,7 +213,7 @@ def send_email(to: str, subject: str, body: str, reply_to_key: str | None = None
     msg["Message-ID"] = make_msgid(domain=sender.split("@")[-1])
     if original and original.get("message_id"):
         msg["In-Reply-To"] = msg["References"] = original["message_id"]
-    msg.set_content(body + (quote_original(original) if original else ""))
+    msg.set_content(body)
     with smtplib.SMTP_SSL(config.get("AR_MAIL_SMTP_HOST", "smtp.gmail.com"), 465, context=ssl.create_default_context()) as smtp:
         smtp.login(sender, config.get("AR_MAIL_APP_PASSWORD", required=True))
         smtp.send_message(msg)

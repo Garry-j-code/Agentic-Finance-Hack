@@ -157,7 +157,7 @@ class ToolServer(unittest.TestCase):
         self.assertNotIn("We can't pay", sent[0]["body"])  # the raw customer text is not forwarded
         self.assertEqual(mailbox.load("MAIL-0001")["routed_to"], "AR Resolver")
 
-    def test_reply_quotes_the_original_email(self):
+    def test_reply_keeps_the_thread(self):
         sent = {}
         class FakeSMTP:
             def __init__(self, *a, **k): pass
@@ -165,14 +165,12 @@ class ToolServer(unittest.TestCase):
             def __exit__(self, *a): return False
             def login(self, *a): pass
             def send_message(self, msg): sent["msg"] = msg
-        with mock.patch.object(mailbox.smtplib, "SMTP_SSL", FakeSMTP),              mock.patch.dict("os.environ", {"AR_MAIL_ADDRESS": "desk@example.com", "AR_MAIL_APP_PASSWORD": "x"}):
+        with mock.patch.object(mailbox.smtplib, "SMTP_SSL", FakeSMTP), \
+             mock.patch.dict("os.environ", {"AR_MAIL_ADDRESS": "desk@example.com", "AR_MAIL_APP_PASSWORD": "x"}):
             mailbox.send_email("ap@summit.example", "Your W-9 (tidied subject)", "Attached is our W-9.", reply_to_key="MAIL-0001")
         self.assertEqual(sent["msg"]["Subject"], "Re: W-9 needed for INV-1042")  # thread's subject, not the caller's
-        text = sent["msg"].get_content()
-        self.assertTrue(text.startswith("Attached is our W-9."))
-        self.assertIn("Dana Ruiz <ap@summit.example> wrote:", text)
-        self.assertIn("> We can't pay INV-1042 without a current W-9.", text)
         self.assertEqual(sent["msg"]["In-Reply-To"], "<m1@summit.example>")
+        self.assertEqual(sent["msg"].get_content().strip(), "Attached is our W-9.")
 
     def test_close_card(self):
         self.call("close_card", card_id="HAG-1", status="done", result="Sent W-9")
