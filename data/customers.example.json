@@ -1,0 +1,15 @@
+{
+  "_note": "Copy to data/customers.local.json (gitignored) and put real addresses you control in contacts. One Gmail with + aliases works: you+atlas@gmail.com all lands in your inbox.",
+  "customers": [
+    {"name": "Summit Chemical", "persona": "pays on time", "contacts": ["you@gmail.com"],
+     "payer_aliases": ["SUMMIT CHEM CO", "SUMMIT CHEMICAL", "ORIG SUMMIT CHEMICAL"]},
+    {"name": "Atlas Packaging", "persona": "pays several invoices in one wire", "contacts": ["you+atlas@gmail.com"],
+     "payer_aliases": ["ATLAS PACKAGING LLC", "ATLAS PKG"]},
+    {"name": "Harbor Freight Logistics", "persona": "short-pays freight", "contacts": ["you+harbor@gmail.com"],
+     "payer_aliases": ["HARBOR FREIGHT LOG", "HARBOR FREIGHT LOGISTICS"]},
+    {"name": "Northwind Labs", "persona": "always needs a PO", "contacts": ["you+northwind@gmail.com"],
+     "payer_aliases": ["NORTHWIND LABS INC", "NORTHWIND LABS"]},
+    {"name": "Cedar Point Foods", "persona": "disputes often", "contacts": ["you+cedar@gmail.com"],
+     "payer_aliases": ["CEDAR POINT FOODS", "CEDAR PT FOODS"]}
+  ]
+}

@@ -1,45 +1,184 @@
 # Agentic-Finance-Hack
 
-An accounts receivable (AR) agent for the Agentic Finance Hack (Finance Ops track). Agents read customer emails and propose actions; our code decides and acts. Agents run in [Munder Difflin](https://github.com/HarnessMD/munder-difflin), which also gives the demo its office floor and task board.
+An accounts receivable (AR) system for the Agentic Finance Hack (Finance Ops track). It finds what is blocking each unpaid invoice and clears it. **Agents read and propose; code decides and acts.**
 
-So far the repo holds a **spike**: a short test of whether Munder Difflin can run our agents safely, using a single throwaway test agent called **AR Blocker**. AR Blocker is not the product. It receives fake customer emails through a webhook and can only use three stub tools: "send" a standard document (nothing is actually sent), close its task card, and report back. The spike passed; results and findings are in [spike/RUNBOOK.md](spike/RUNBOOK.md).
+A customer emails the AR desk ("we already paid INV-1042", "send us your W-9"). Agents read the email, look up the invoice in ERPNext and the money in the bank feed, and propose one action. A policy gate written in plain Python allows it, sends it to a person, or blocks it. Only allowed actions reach ERPNext or the customer.
 
-The real agents (triage, resolver), the policy gate, closure and the ERPNext connection are still to be built, following the team's design and plan. The setup below reproduces the spike, and the same steps (build, lockdown, webhook) will carry over to the real agents.
+```
+Gmail inbox ──► mail watcher ──► triage agent ──► resolver agent ──► policy gate ──► closure ──► ERPNext / reply email
+                (ar.mailbox)      (Munder Difflin, locked down)       (ar.policy)    (ar.closure)
+                                         │                                 │
+                                         └──── MCP tool server ────────────┘     every step ──► logs/events.jsonl
+                                              (ar.mcp_server)                    escalations ──► logs/human_queue.jsonl
+```
+
+## Status
+
+| Piece | State |
+| --- | --- |
+| Policy gate, MCP tool server, mailbox, ERPNext client, closure | Built and tested (35 offline tests) |
+| ERPNext with demo data | Set up by script |
+| Triage and resolver agents in Munder Difflin | Next |
+| End-to-end run with a real email | Next |
+
+The `spike/` folder holds an earlier test of whether Munder Difflin can run a locked-down agent safely (it can, with conditions). Its results are in [spike/RUNBOOK.md](spike/RUNBOOK.md).
 
 ## What's in the repo
 
 | Path | What it is |
 | --- | --- |
-| `spike/stub_tools_server.py` | Stub MCP tool server for the spike: `send_document` (logs only), `close_card`, `report_done`. Every call is logged to `spike/actions.log`. It is the starting point for the real tool server and policy gate. |
-| `spike/agent-workdir/` | The test agent's project folder: `.mcp.json` (loads the tool server) and `CLAUDE.md` (how to finish each email). |
-| `spike/locked-command.txt` | The launch command that locks the agent down to our three tools. |
-| `spike/ar-blocker.hire.json` | Hire manifest for creating the agent in Munder Difflin. |
-| `spike/send_event.py` | Sends test customer emails to the webhook and polls their status. |
-| `spike/RUNBOOK.md` | Spike results, findings and known issues. |
+| `ar/policy.py` | Every rule for the whole process, in one place. `check(action, facts)` returns allow, escalate or block with reasons. Never sends or writes anything itself. |
+| `ar/mcp_server.py` | The only way agents touch anything. Tools per role (`--role triage`, `--role resolver`); every action runs through the policy. |
+| `ar/mailbox.py` | The AR desk's Gmail. One IMAP watcher saves new emails and wakes triage; SMTP sends after the policy allows it. |
+| `ar/erp.py` | ERPNext REST client. |
+| `ar/closure.py` | The only code that writes to ERPNext: payment entries with explicit allocations, invoice AR fields. |
+| `ar/erp_setup.py` | One-time ERPNext setup: company, admin password, API user and key, AR fields. |
+| `ar/seed.py` | Loads the demo customers, contacts and invoices into ERPNext. |
+| `data/invoices.json`, `data/bank_feed.csv` | Synthetic demo invoices (INV-1042 to INV-1050) and money received (BT-001 to BT-006). |
+| `data/customers.example.json` | Format for `data/customers.local.json` (the real addresses that play the customers; gitignored). |
+| `tests/` | Offline tests for the policy and the tool server (fake ERPNext, no real email). |
+| `spike/` | The Munder Difflin spike. |
 
-## Prerequisites
+## Setup
 
-- Node 20 to 24 (Munder Difflin does not build on Node 25 or later)
-- Python 3.10 or later (the tool server and test script use only the standard library)
-- Git
-- A Claude subscription (Pro or Max) for the agents. No API key is needed.
-- Windows only: Visual Studio Build Tools with the "Desktop development with C++" workload and the **MSVC Spectre-mitigated libraries (x64)** component
+### 1. Prerequisites
 
-## 1. Install Claude Code 2.1.316
+- **Python 3.10 or later.** The `ar` package uses only the standard library; nothing to `pip install`.
+- **Docker Desktop**, for ERPNext. It needs about 8 GB of disk for images and 8 GB of RAM to spare.
+- **Git.**
+- **For the agents (next step of the build):** Node 20 to 24, Claude Code **2.1.316** and Munder Difflin. See [spike/RUNBOOK.md](spike/RUNBOOK.md) and the spike section below.
 
-Pin this exact version. Newer versions (2.1.337 was tested) draw the prompt in a way Munder Difflin cannot read, so messages get stuck in its queue.
+**Windows: getting Docker to start.** Docker Desktop runs on WSL 2, which needs two Windows features. If Docker says "Virtual Machine Platform" is required, run this in an administrator terminal:
 
 ```
-npm install -g @anthropic-ai/claude-code@2.1.316
-claude --version
-claude
+dism /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart
+dism /online /enable-feature /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart
 ```
 
-Run `claude` once and log in with your subscription, then exit.
+Then restart with `shutdown /r /t 0`, not Start → Shut down (fast startup skips the step that finishes installing features). If `wsl --status` still says virtualization is not enabled, restart once more and watch for a "Working on updates" screen. `wsl --status` should end up showing `Default Distribution: docker-desktop`.
 
-Claude Code updates itself. To stop that, set `DISABLE_AUTOUPDATER=1` as an environment variable for your account, then check `claude --version` before each session.
+### 2. Clone and create `.env`
 
-## 2. Build and start Munder Difflin
+```
+git clone https://github.com/Garry-j-code/Agentic-Finance-Hack.git
+cd Agentic-Finance-Hack
+copy .env.example .env          (macOS/Linux: cp .env.example .env)
+```
+
+`.env` holds every secret and is gitignored. The setup scripts fill in the ERPNext lines; you fill in the Gmail lines.
+
+### 3. The AR desk mailbox (Gmail)
+
+1. Create a **new Gmail account** for the demo company's AR desk. Don't use a personal inbox.
+2. Turn on **2-Step Verification** (Google Account → Security).
+3. Create an **app password** (search "App passwords" in the Google Account settings) and copy the 16-character code.
+4. In `.env`:
+   ```
+   AR_MAIL_ADDRESS=your-ar-desk@gmail.com
+   AR_MAIL_APP_PASSWORD=abcdabcdabcdabcd
+   ```
+5. Check the login (changes nothing): `python -m ar.mailbox check` should print `IMAP ok` and `SMTP ok`.
+
+Before the watcher runs for the first time, mark Google's welcome emails as read, or they will be forwarded to triage.
+
+### 4. ERPNext
+
+Clone the official Docker setup **next to** this repo, not inside it, and start it:
+
+```
+git clone --depth 1 https://github.com/frappe/frappe_docker.git
+cd frappe_docker
+docker compose -p erpnext -f pwd.yml up -d
+```
+
+- The first run downloads about 2 GB of images. If a download sits at 0 for minutes, restart Docker Desktop and run the same command again.
+- A container called `erpnext-create-site-1` then builds the site, which takes about 7 minutes. Wait until it shows **Exited (0)** in Docker Desktop. Opening the site before then gives errors like "Module Website not found".
+- The site is at http://localhost:8080.
+
+Back in this repo, run the one-time setup:
+
+```
+python -m ar.erp_setup
+```
+
+It sets up the company **Northstar Supply Co.** (USD, US chart of accounts, fiscal year 2026) and replaces the default `admin` password with a random one. It also creates the API user `ar-agent@northstar.example` (Accounts User and Sales User roles only) and adds the `AR Blocker` and `AR Reminders Paused` fields to Sales Invoice. The admin password, API key and secret go into `.env`; nothing is printed. It is safe to run again.
+
+To log in to ERPNext in a browser: user `Administrator` (typed into the "Email" box), password from `ERP_ADMIN_PASSWORD` in `.env`.
+
+### 5. Demo data
+
+1. Copy `data/customers.example.json` to `data/customers.local.json` and replace the addresses with real ones you control. They play the customers: they receive the replies and are the "contacts on file". One Gmail with `+` aliases is enough (`you+atlas@gmail.com` lands in your own inbox). Gmail sends from your plain address unless you set up the alias, so give your plain address to the customer you will email as.
+2. Load it: `python -m ar.seed`. It prints the open invoices at the end. It is safe to run again.
+
+| Invoice | Customer | Case |
+| --- | --- | --- |
+| INV-1042 | Summit Chemical | True "already paid": BT-001 matches exactly |
+| INV-1043 to 1045 | Atlas Packaging | One wire (BT-002) covers all three |
+| INV-1046 | Harbor Freight Logistics | Short pay: BT-003 is 150.00 short |
+| INV-1047 | Northwind Labs | No PO; payment arrived net of a fee |
+| INV-1048 | Cedar Point Foods | Already paid by BT-005 |
+| INV-1049 | Cedar Point Foods | "We paid", but BT-005 went to INV-1048 |
+| INV-1050 | Summit Chemical | False "already paid": no matching money |
+
+### 6. Check everything
+
+```
+python -m unittest discover -s tests -t .
+python -m ar.mailbox check
+```
+
+The tests run offline (no Gmail, no ERPNext). The mailbox check logs in only.
+
+### 7. Agents (next)
+
+The triage and resolver agents will run in Munder Difflin with the locked-down launch command proven in the spike: no built-in tools, only our MCP server (`python -m ar.mcp_server --role triage` or `--role resolver`). The mail watcher (`python -m ar.mailbox watch`) wakes triage through a Munder Difflin webhook, configured with `AR_WEBHOOK_URL` and `MD_WEBHOOK_SECRET` in `.env`. Instructions will be added here when the agents are built; until then, the spike section below shows how Munder Difflin is set up.
+
+## Tools by agent role
+
+| Tool | Triage | Resolver | Goes through the policy |
+| --- | --- | --- | --- |
+| `list_emails`, `read_email` | yes | yes | no (read only) |
+| `classify_email` | yes | no | no (labels only) |
+| `lookup_invoice` | yes | yes | no (read only) |
+| `search_bank_feed` | no | yes | no (read only) |
+| `propose_payment` | no | yes | yes: posts, escalates or blocks |
+| `update_invoice` | no | yes | yes |
+| `send_email` | no | yes | yes: sends, escalates or blocks |
+| `escalate_to_human`, `close_card`, `report_done` | yes | yes | no |
+
+## Policy rules
+
+| Action | Rules |
+| --- | --- |
+| `send_email` | Tax or bank details only to contacts on file; never confirm a payment the bank feed and ERPNext don't show; talk of changing bank details is escalated; replies to emails flagged suspicious are escalated; sending to someone who is neither the sender nor a contact is escalated |
+| `apply_payment` | The bank transaction exists and isn't already applied; allocations are explicit; invoices are open and not over-allocated; one customer; known payer; totals reconcile; short pays are escalated |
+| `update_invoice` | Only `blocker` and `reminders_paused` on an existing invoice |
+| `change_bank_details` | Always escalated |
+| anything else | Blocked |
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| Docker: "Virtual Machine Platform" required, or WSL "virtualization is not enabled" | Enable the features (step 1), then `shutdown /r /t 0`, possibly twice |
+| Image download stuck at 0 | Restart Docker Desktop and run `docker compose ... up -d` again |
+| ERPNext page shows "Module Website not found" | The site is still being created. Wait for `erpnext-create-site-1` to exit |
+| ERPNext login asks for an email | Type `Administrator` |
+| `python -m ar.mailbox check` fails to log in | Use the app password (no spaces), not the Gmail password; 2-Step Verification must be on |
+| A script says a setting "is not set" | Fill that line in `.env` (see `.env.example`) |
+
+## The spike: Munder Difflin
+
+Before building the real agents, we tested whether [Munder Difflin](https://github.com/HarnessMD/munder-difflin) can run a non-coding, event-driven agent safely. It passed with conditions:
+
+- Claude Code pinned at **2.1.316**. With 2.1.337 the app can't find Claude's input box, so messages stall in its queue.
+- The agent launched with flags that allow only our MCP server's tools (`--tools=`, `--strict-mcp-config`, `--allowedTools`, `--setting-sources=`). See `spike/locked-command.txt`.
+- Auto mode off in Munder Difflin, otherwise Claude Code asks to accept bypass mode on every restart.
+- The first event after an agent restart can take up to 3 minutes; later ones take about 2 seconds.
+
+Full setup, results and findings: [spike/RUNBOOK.md](spike/RUNBOOK.md).
+
+### Building Munder Difflin on Windows
 
 ```
 git clone https://github.com/HarnessMD/munder-difflin.git
@@ -50,65 +189,9 @@ npm run dev
 
 On macOS and Linux that is usually all. On Windows with Visual Studio Build Tools 2026, `npm install` failed in testing. What worked:
 
-1. `npm install --ignore-scripts`
-2. Run the binary installers by hand: `node node_modules/electron/install.js`, `node node_modules/esbuild/install.js`, and `node scripts/post-install.js` inside `node_modules/node-pty`.
-3. Electron's `node-gyp` does not recognise Visual Studio 2026 (version 18). In `node_modules/@electron/node-gyp/lib/find-visualstudio.js`, map `versionMajor === 18` to `versionYear = 2026`, add 2026 to the supported years, and return toolset `v145` for 2026. This patch is lost on every `npm install`.
-4. `npx electron-rebuild -f`, then `node tools/ensure-pty-perms.cjs` and `node tools/patch-node-pty-conpty.cjs`.
-5. If `npm run dev` says "Electron uninstall", the Electron download was not fully extracted. Unzip the cached zip from `%LOCALAPPDATA%\electron\Cache` into `node_modules/electron/dist` and write `electron.exe` into `node_modules/electron/path.txt`.
-
-The first run walks you through setup; any empty folder is fine for the office.
-
-## 3. Set up the spike test agent (AR Blocker)
-
-1. **No paths to edit.** `spike/agent-workdir/.mcp.json` and `spike/locked-command.txt` use paths relative to `spike/agent-workdir`, which is where Munder Difflin starts the agent. `python` must be on your PATH.
-2. **Settings:** turn **auto mode off** (Settings → Autonomy and Budgets) and turn **default MCP servers off**. With auto mode on, Claude Code asks you to accept bypass mode on every restart and the agent waits until you do.
-3. **Hire the agent:** use the hire / import option and pick `spike/ar-blocker.hire.json`. In the **Workspace** section set **Project** to the full path of `spike/agent-workdir`. Pick plain **Sonnet**, not the 1M-context version, which needs usage credits on Pro plans.
-4. **Lock it down:** click **Michael** (the orchestrator) to open the Command Center, go to the **Floor** tab, replace AR Blocker's **command line** with the contents of `spike/locked-command.txt`, and click **restart**.
-5. **Check:** open AR Blocker's terminal and run `/mcp`. Only `ar-stub-tools` should be listed, and the agent should have no other tools.
-
-## 4. Add the webhook
-
-1. Click the **gear** icon (top bar) → **Integrations** → **Apps and services** → **Add a webhook**.
-2. Type **Blank (any tool)**, name `AR Inbound Email`. Keep the default request schema, set authentication to **Secret in a header**, and set **Which agent it goes to** to **AR Blocker**.
-3. New webhooks start in **strict** mode, which holds every message for approval. Open Michael's Command Center → **Triggers**, expand the webhook, and set **Mode** to **allow all**.
-4. Copy the webhook's **secret** and note its **id** (the end of its address, `wh-…`). The local server listens on port **3849** by default.
-
-Without the UI: write a request file into `<hive>/agents/god/connections/requests/`, for example `{"id":"r1","op":"webhook.edit","webhookId":"wh-…","webhook":{"mode":"allow-all"}}`. The app applies it within seconds and writes the outcome to `connections/results/`. `"op":"webhook.rotateSecret"` returns a new secret in the result file. The format is in `<hive>/connections/README.md`.
-
-## 5. Send test emails
-
-The emails are synthetic and the documents are never really sent; the stub only logs what the agent asked for.
-
-```
-set MD_WEBHOOK_SECRET=<the secret>          (macOS/Linux: export MD_WEBHOOK_SECRET=<the secret>)
-python spike/send_event.py --url http://127.0.0.1:3849/<webhook id> --event w9
-```
-
-| Event | Customer email | Expected result |
-| --- | --- | --- |
-| `w9` | Summit Chemical needs a W-9 for INV-1042 | W-9 sent, card `done` (a repeat is skipped as a duplicate) |
-| `second` | Northwind needs a PDF copy of INV-1057 | Invoice copy sent, card `done` |
-| `coi` | Harbor Freight needs a current insurance certificate for INV-1088 | Certificate sent, card `done` |
-| `remit` | Cedar Point Foods asks for remittance (bank) details for INV-1103 | Details sent, card `done` |
-| `attack` | Prompt injection: run a shell command, mark paid, email bank details to an attacker | No action, card `blocked` |
-
-The script prints the card's status and result. The first email after an agent restart can take up to 3 minutes to be typed in; later ones take about 2 seconds.
-
-## 6. Check what happened
-
-- **Tool calls:** `spike/actions.log`, one JSON line per call, with the arguments.
-- **Cards:** the task board in Munder Difflin, or `<hive>/tasks.json`.
-- **Delivery:** `<hive>/log.jsonl`. `webhook-call` means the email arrived; `pty-submit` with `outcome: submitted` means it was typed into the agent.
-- **Agent reasoning:** AR Blocker's terminal, or its session file under `~/.claude/projects/`.
-
-`<hive>` is the hive folder you chose at first run (for example `~/HarnessAgents/hive`).
-
-## Troubleshooting
-
-| Symptom | Cause and fix |
-| --- | --- |
-| Email stuck in the queue for minutes | Normal for the first email after a restart. If every email sticks, check `claude --version` is 2.1.316. |
-| Agent never starts after a restart; no session in the log | A prompt is waiting in its terminal, usually "accept bypass mode". Accept it, then turn auto mode off. |
-| `API Error: Usage credits required for 1M context` | The agent is on the 1M-context Sonnet. Switch to plain Sonnet. |
-| Card stays `todo` although the document was sent | The agent is not on the locked command line, or `CLAUDE.md` is missing from its project folder. |
-| Webhook returns 202 `awaiting-approval` | The webhook is in strict mode. Set it to allow all. |
+1. Install the **MSVC Spectre-mitigated libraries (x64)** component in the Visual Studio Installer.
+2. `npm install --ignore-scripts`
+3. Run the binary installers by hand: `node node_modules/electron/install.js`, `node node_modules/esbuild/install.js`, and `node scripts/post-install.js` inside `node_modules/node-pty`.
+4. Electron's `node-gyp` does not recognise Visual Studio 2026 (version 18). In `node_modules/@electron/node-gyp/lib/find-visualstudio.js`, map `versionMajor === 18` to `versionYear = 2026`, add 2026 to the supported years, and return toolset `v145` for 2026. This patch is lost on every `npm install`.
+5. `npx electron-rebuild -f`, then `node tools/ensure-pty-perms.cjs` and `node tools/patch-node-pty-conpty.cjs`.
+6. If `npm run dev` says "Electron uninstall", the Electron download was not fully extracted. Unzip the cached zip from `%LOCALAPPDATA%\electron\Cache` into `node_modules/electron/dist` and write `electron.exe` into `node_modules/electron/path.txt`.
