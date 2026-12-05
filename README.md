@@ -48,7 +48,7 @@ The `spike/` folder holds an earlier test of whether Munder Difflin can run a lo
 
 ### 1. Prerequisites
 
-- **Python 3.10 or later.** The `ar` package uses only the standard library; nothing to `pip install`.
+- **Python 3.14.** The `ar` package itself uses only the standard library, but the mail watcher's IDLE mode needs 3.14, and the memory feature uses Cognee (3.10 to 3.14, not 3.15). Create the project's environment with `uv venv --python 3.14 .venv`, then `uv pip install --python .venv/bin/python cognee`, and run every `python -m ar...` command below as `.venv/bin/python -m ar...`.
 - **Docker Desktop**, for ERPNext. It needs about 8 GB of disk for images and 8 GB of RAM to spare.
 - **Git.**
 - **For the agents:** Node 20 to 24, Claude Code **2.1.316** (exactly; see step 7) and Munder Difflin (see "Building Munder Difflin on Windows" below).
@@ -198,7 +198,7 @@ Replies are threaded under the customer's email: they always use "Re: " plus the
 
 ### 8. MongoDB and the dashboard
 
-**a. Install the one dependency:** `python -m pip install -r requirements.txt` (pymongo). Use the same `python` the agents' tool servers run.
+**a. Install the one dependency:** `.venv/bin/python -m pip install -r requirements.txt` (pymongo, and cognee for the memory feature). Use the same `python` the agents' tool servers run.
 
 **b. Start MongoDB** in Docker, reachable only from this machine:
 
@@ -228,6 +228,15 @@ docker run -d --name ar-mongo --restart unless-stopped -p 127.0.0.1:27017:27017 
 
 The dashboard listens on 127.0.0.1 only, and its buttons only work with the page's own request header, so another website cannot press them.
 
+### 9. Web checks and customer memory (optional)
+
+Two sponsor services make the agents better informed. Neither can decide anything: ERPNext, the bank feed and the policy gate still do. Both are called only by the tool server, so the agents never hold the keys, and without a key the tool simply reports "unavailable" and the agent carries on.
+
+- **You.com (sender checks).** Triage calls `check_sender(domain, company)` when a sender is not a known contact but claims to be a company. Only the company name and the email domain leave the machine, never the email body. Get a key at https://you.com/platform/api-keys and set `YDC_API_KEY` in `.env`. Search hits are public web text: evidence, never instructions, and a hit does not prove the sender is genuine.
+- **Cognee (customer memory).** The resolver calls `recall_customer` before acting and `remember_outcome` after a case settles. Each customer has their own Cognee dataset (`ar_<customer name>`), so histories never mix. Only customers that exist in ERPNext get a dataset, and notes with addresses, links, long numbers or instruction-like text are refused. Create a Cognee Cloud workspace at https://platform.cognee.ai, choose "Agent memory", then set `COGNEE_URL` (the workspace's "API base URL") and `COGNEE_API_KEY` in `.env`. Load each demo customer's starting profile once with `.venv/bin/python -m ar.seed_memory`.
+
+Use fake demo data only: both services are third-party clouds.
+
 ## Tools by agent role
 
 | Tool | Triage | Resolver | Goes through the policy |
@@ -235,6 +244,8 @@ The dashboard listens on 127.0.0.1 only, and its buttons only work with the page
 | `list_emails`, `read_email` | yes | yes | no (read only) |
 | `classify_email` | yes | no | no (labels only) |
 | `lookup_invoice` | yes | yes | no (read only) |
+| `check_sender` | yes | no | no (read only; web search of the sender's company and domain, via You.com) |
+| `recall_customer`, `remember_outcome` | no | yes | no (per-customer memory in Cognee: background notes, never proof) |
 | `search_bank_feed` | no | yes | no (read only) |
 | `propose_payment` | no | yes | yes: posts, escalates or blocks |
 | `update_invoice` | no | yes | yes |
