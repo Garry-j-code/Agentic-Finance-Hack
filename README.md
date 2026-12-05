@@ -175,7 +175,13 @@ MD_WEBHOOK_SECRET=<the webhook's secret>
 
 Without the UI: write a request file into `<hive>/agents/god/connections/requests/`, for example `{"id":"r1","op":"webhook.edit","webhookId":"wh-…","webhook":{"to":"<AR Triage's agent id>","mode":"allow-all"}}`; `"op":"webhook.rotateSecret"` returns a new secret in `connections/results/`. Agent ids are in `<hive>/registry.json`.
 
-**f. Start the mail watcher:** `python -m ar.mailbox watch`. It checks the AR inbox every 15 seconds, saves each new email to `data/mailbox/`, marks it read, and wakes AR Triage. Leave it running.
+**f. Start the mail watcher:** `python -m ar.mailbox watch`. It waits on IMAP IDLE, so Gmail tells it the moment an email arrives (a few seconds). It saves each new email to `data/mailbox/`, marks it read, and wakes AR Triage. Leave it running.
+
+- Run only one watcher per inbox. Two watchers race, and one takes the other's mail.
+- The wait renews every `AR_MAIL_IDLE_RENEW_SECONDS` (default 1500), with a catch-up check each time, so nothing is missed.
+- IDLE needs Python 3.14 or newer. On older Python, or with `--poll`, it checks every `AR_MAIL_POLL_SECONDS` instead.
+- If the webhook is down, the email is still saved and the wake-up is retried up to 5 times.
+- It refuses to start if `AR_WEBHOOK_URL` or `MD_WEBHOOK_SECRET` is empty.
 
 **g. Send a test email** from a customer contact address (step 5) to the AR desk:
 
