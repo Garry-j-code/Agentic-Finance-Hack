@@ -4,6 +4,7 @@ data/*.local.json
 
 # Runtime state and logs
 data/mail_state.json
+data/mailbox/
 logs/
 *.log
 
