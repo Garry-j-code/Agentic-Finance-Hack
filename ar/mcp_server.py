@@ -23,7 +23,7 @@ from pathlib import Path
 
 import csv
 
-from . import closure, config, events, mailbox, policy
+from . import closure, config, events, mailbox, policy, store
 from .erp import Erp, ErpError
 
 HIVE_ROOT = os.environ.get("HIVE_ROOT")
@@ -110,6 +110,7 @@ def _queue_for_human(action: dict, decision: policy.Decision, note: str = "") ->
             "action": action, "reasons": decision.reasons, "note": note}
     with HUMAN_QUEUE.open("a", encoding="utf-8") as f:
         f.write(json.dumps(item, ensure_ascii=False) + "\n")
+    store.put_escalation(item)
     return item_id
 
 
@@ -211,6 +212,8 @@ def t_propose_payment(args: dict) -> str:
     allocations = [{"invoice": str(a.get("invoice", "")).strip().upper(), "amount": float(a.get("amount") or 0)}
                    for a in args.get("allocations") or []]
     action = {"type": "apply_payment", "bank_txn_id": args.get("bank_txn_id", ""), "allocations": allocations, "reason": args.get("reason", "")}
+    if args.get("key"):
+        action["key"] = str(args["key"])  # the email it answers, so a later approval can reply to it
     txn = next((r for r in bank_feed() if r["id"] == action["bank_txn_id"]), None)
     invoices = {}
     for a in allocations:
